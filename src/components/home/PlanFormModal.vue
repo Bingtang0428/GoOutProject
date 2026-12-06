@@ -127,19 +127,19 @@ async function save() {
           出行方式
           <InfoHint align="left" text="决定默认的路段交通方式、模块标题与导出措辞;计划建好后随时可改。" />
         </label>
-        <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <div class="grid grid-cols-2 gap-2">
           <button
             v-for="m in TRAVEL_MODES"
             :key="m.key"
             type="button"
-            class="flex flex-col items-center gap-1.5 rounded-[12px] border px-2 py-3 text-[12.5px] font-semibold transition-all duration-200 active:scale-95"
+            class="flex min-w-0 items-center justify-center gap-1.5 rounded-[12px] border px-2 py-3 text-[12.5px] font-semibold transition-all duration-200 active:scale-95"
             :class="form.travel_mode === m.key
               ? 'border-primary bg-primary/10 text-primary'
               : 'border-line bg-surface-2/50 text-ink-soft hover:border-primary/40'"
             @click="form.travel_mode = m.key"
           >
-            <i :class="`fa-solid ${m.icon}`" class="text-[16px]" aria-hidden="true"></i>
-            {{ m.label }}
+            <i :class="`fa-solid ${m.icon}`" class="shrink-0 text-[15px]" aria-hidden="true"></i>
+            <span class="truncate">{{ m.label }}</span>
           </button>
         </div>
         <p class="muted mt-1.5 text-[11.5px]">{{ modeMeta.desc }}</p>
@@ -155,25 +155,33 @@ async function save() {
         <input v-model="form.destination" class="field" placeholder="例如:安徽 · 黄山 / 宏村" maxlength="30" />
       </div>
 
-      <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
-        <div class="grid grid-cols-2 gap-4 sm:col-span-2">
-          <div>
-            <label class="flabel">出发日期</label>
-            <input v-model="form.start_date" type="date" class="field" />
-          </div>
-          <div>
-            <label class="flabel">返程日期</label>
-            <input v-model="form.end_date" type="date" class="field" :min="form.start_date" />
-          </div>
+      <div class="grid grid-cols-2 gap-4">
+        <div class="min-w-0">
+          <label class="flabel">出发日期</label>
+          <input v-model="form.start_date" type="date" class="field" />
         </div>
-        <div>
-          <label class="flabel">总预算(可选)</label>
-          <div class="flex gap-2">
-            <select v-model="form.currency" class="field !w-[8.5rem] shrink-0">
-              <option v-for="c in CURRENCIES" :key="c.code" :value="c.code">{{ c.label }}</option>
-            </select>
-            <input v-model="form.budget" type="number" min="0" class="field flex-1" placeholder="6000" />
-          </div>
+        <div class="min-w-0">
+          <label class="flabel">返程日期</label>
+          <input v-model="form.end_date" type="date" class="field" :min="form.start_date" />
+        </div>
+      </div>
+
+      <!-- 预算单独占一行:币种窄列 + 数字输入占满剩余宽度 -->
+      <div>
+        <label class="flabel">总预算(可选)</label>
+        <div class="flex items-center gap-2">
+          <!-- .field 自带 width:100%,要覆盖宽度必须用 ! 前缀 -->
+          <select v-model="form.currency" class="field !w-[6.5rem] shrink-0">
+            <option v-for="c in CURRENCIES" :key="c.code" :value="c.code">{{ c.label }}</option>
+          </select>
+          <input
+            v-model="form.budget"
+            type="number"
+            min="0"
+            inputmode="decimal"
+            class="field min-w-0 flex-1 text-[16px] font-semibold tabular-nums"
+            placeholder="例如 6000"
+          />
         </div>
       </div>
       <p v-if="dateError || dateInvalid" class="flex items-center gap-1.5 text-[12.5px] font-medium text-rose">

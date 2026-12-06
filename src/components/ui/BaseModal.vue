@@ -42,7 +42,7 @@ onBeforeUnmount(() => {
       >
         <Transition name="modal-panel">
           <div
-            class="modal card relative flex max-h-[92dvh] w-full flex-col rounded-b-none rounded-t-card p-5 sm:rounded-card sm:p-6"
+            class="modal card relative flex max-h-[92dvh] w-full min-w-0 flex-col rounded-b-none rounded-t-card p-5 sm:rounded-card sm:p-6"
             :style="{ maxWidth: maxWidth }"
             role="dialog"
             aria-modal="true"
@@ -53,10 +53,10 @@ onBeforeUnmount(() => {
                 <i class="fa-solid fa-xmark" aria-hidden="true"></i>
               </button>
             </header>
-            <div class="min-h-0 flex-1 overflow-y-auto pr-1">
+            <div class="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden pr-1">
               <slot />
             </div>
-            <footer v-if="$slots.footer" class="flex flex-wrap justify-end gap-12 pt-5" style="padding-bottom: max(6px, env(safe-area-inset-bottom))">
+            <footer v-if="$slots.footer" class="flex flex-wrap justify-end gap-3 pt-5" style="padding-bottom: max(6px, env(safe-area-inset-bottom))">
               <slot name="footer" />
             </footer>
           </div>

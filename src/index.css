@@ -1,4 +1,4 @@
-﻿@tailwind base;
+@tailwind base;
 @tailwind components;
 @tailwind utilities;
 
@@ -243,6 +243,10 @@
 /* ---- 表单 ---- */
 .field {
   width: 100%;
+  /* ★ 关键:输入控件默认 min-width:auto,在 flex/grid 里会把父级撑破(横向滚动);
+     数字/日期控件还有浏览器内置最小宽度,统一用 min-width:0 关掉 */
+  min-width: 0;
+  max-width: 100%;
   background: rgb(var(--c-surface));
   border: 1px solid rgb(var(--c-line));
   border-radius: 12px;
@@ -252,6 +256,9 @@
   outline: none;
   transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
 }
+input[type='number'].field { -moz-appearance: textfield; }
+input[type='number'].field::-webkit-inner-spin-button,
+input[type='number'].field::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 .field::placeholder { color: rgb(var(--c-muted)); }
 .field:focus {
   border-color: rgb(var(--c-primary));
