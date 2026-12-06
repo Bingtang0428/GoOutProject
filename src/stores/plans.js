@@ -220,12 +220,33 @@ export const usePlansStore = defineStore('plans', () => {
       localDb.savePlans(list)
       plans.value = list.slice()
     } else {
-      const { data, error } = await supabase.from('plans').insert(row).select().single()
-      if (error) {
-        console.warn('[plans] 创建失败', error.message)
-        throw error
+      // ★ 兼容尚未执行迁移的旧库:缺列(travel_mode 等)时去掉该列重试,
+      //   避免「升级前端但没跑 SQL」导致新建计划直接失败。
+      let payloadOut = row
+      let data = null
+      let error = null
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const res = await supabase.from('plans').insert(payloadOut).select().single()
+        data = res.data
+        error = res.error
+        if (!error) break
+        const bad = missingColumn(error.message)
+        if (bad && Object.prototype.hasOwnProperty.call(payloadOut, bad)) {
+          console.warn(`[plans] 数据库缺少列 ${bad},已跳过该字段创建(请执行 schema.sql 迁移)`)
+          const next = { ...payloadOut }
+          delete next[bad]
+          payloadOut = next
+          error = null
+          continue
+        }
+        break
+      }
+      if (error || !data) {
+        console.warn('[plans] 创建失败', error?.message)
+        throw error || new Error('创建计划失败')
       }
       row.id = data.id // 与订阅事件保持幂等
+      if (!data.travel_mode) row.travel_mode = 'drive'
     }
     setCurrent(row.id)
     return row
