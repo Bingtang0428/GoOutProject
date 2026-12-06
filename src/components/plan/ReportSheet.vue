@@ -8,6 +8,7 @@ import { computed } from 'vue'
 import { useContentStore } from '@/stores/content'
 import { fmtRange, fmtDay, todayISO, relKey } from '@/utils/date'
 import { money } from '@/utils/money'
+import { legMinutes } from '@/utils/transport'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 
@@ -29,11 +30,11 @@ const reminders = computed(() => content.rowsOf(props.plan.id, 'reminders'))
 
 const isEnded = computed(() => props.plan.end_date < todayISO())
 
-/* ---------- 里程 ---------- */
-const driveMinTotal = computed(() =>
-  days.value.reduce((s, d) => s + (d.destinations || []).reduce((a, x) => a + (Number(x.drive_min) || 0), 0), 0)
+/* ---------- 在途时长 / 里程(任意交通方式) ---------- */
+const travelMinTotal = computed(() =>
+  days.value.reduce((s, d) => s + (d.destinations || []).reduce((a, x) => a + (Number(legMinutes(x)) || 0), 0), 0)
 )
-const estKm = computed(() => Math.round((driveMinTotal.value / 60) * 65))
+const estKm = computed(() => Math.round((travelMinTotal.value / 60) * 65))
 
 const fuelDeltaKm = computed(() => {
   const odos = fuel.value.map((f) => Number(f.odometer)).filter((n) => n > 0)
@@ -91,7 +92,7 @@ function buildText() {
   const lines = []
   lines.push(`【${props.plan.name} · 行程复盘】`)
   lines.push(`时间:${fmtRange(props.plan.start_date, props.plan.end_date)} 状态:${isEnded.value ? '已结束' : '进行中'}`)
-  const kmPart = estKm.value ? `路线自驾约 ${estKm.value} km` : ''
+  const kmPart = estKm.value ? `路线约 ${estKm.value} km` : ''
   const fuelPart = fuelDeltaKm.value ? `里程表实测 ${fuelDeltaKm.value} km` : ''
   if (kmPart || fuelPart) lines.push(`里程:${[kmPart, fuelPart].filter(Boolean).join(' / ') || '—'}`)
   if (fuelLiters.value) lines.push(`加油:${fuelLiters.value} L,花费 ${money(fuelCost.value)}` + (realCons.value ? `,实测 ${realCons.value.toFixed(1)} L/100km` : ''))

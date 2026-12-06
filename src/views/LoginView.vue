@@ -13,7 +13,7 @@ import { useAuthStore } from '@/stores/auth'
 import { isSupabase, APP_VERSION } from '@/api/supabase'
 import BaseButton from '@/components/ui/BaseButton.vue'
 
-useHead({ title: '登录 · 兔兔同行自驾旅行企划' })
+useHead({ title: '登录 · 兔兔同行旅行企划' })
 
 const auth = useAuthStore()
 const router = useRouter()
@@ -127,7 +127,7 @@ function routeTo(me) {
           </span>
           <div class="visual-title">
             <p class="text-xl font-bold leading-none">兔兔同行</p>
-            <p class="visual-sub text-[12px]">自驾旅行企划</p>
+            <p class="visual-sub text-[12px]">旅行企划</p>
           </div>
         </div>
         <div class="visual-title">
@@ -156,7 +156,7 @@ function routeTo(me) {
           <span class="flex h-10 w-10 items-center justify-center rounded-xl bg-primary text-white">
             <i class="fa-solid fa-map-location-dot text-[16px]" aria-hidden="true"></i>
           </span>
-          <span class="text-lg font-bold text-ink">兔兔同行 · 自驾旅行企划</span>
+          <span class="text-lg font-bold text-ink">兔兔同行 · 旅行企划</span>
         </div>
 
         <!-- 演示模式 -->

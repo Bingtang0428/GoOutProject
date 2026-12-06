@@ -1,4 +1,4 @@
-﻿-- =============================================================
+-- =============================================================
 -- 同行 · 自驾旅行企划  —— Supabase 数据库结构
 -- 在 Supabase Dashboard → SQL Editor 中直接运行本文件。
 -- 注意: 演示阶段 RLS 全部放开(仅用于原型),上线前请务必收紧。
@@ -30,6 +30,9 @@ alter table public.plans add column if not exists currency text not null default
 alter table public.plans add column if not exists settled_transfers jsonb not null default '[]'::jsonb; -- 已确认的转账 [{from,to,amount,at}]
 alter table public.plans add column if not exists budget_per numeric(12,2);                -- 人均预算
 alter table public.plans add column if not exists sub_budgets jsonb not null default '{}'::jsonb; -- 分类子预算 {category:amount}
+-- 计划级出行方式:drive=自驾 / transit=公共交通 / walk=徒步骑行 / tour=跟团包车
+-- 旧数据默认 drive,行为与以前完全一致;只影响默认路段方式、模块标题与文案
+alter table public.plans add column if not exists travel_mode text not null default 'drive';
 
 -- 每日路线(每日一行,destinations 为当天地点数组)
 create table if not exists public.route_days (
@@ -410,9 +413,13 @@ create table if not exists public.fuel_logs (
   created_at  timestamptz not null default now()
 );
 
--- 自驾规划(每天一行,legs 为该日驾驶段数组)
+-- 每日交通(每天一行,legs 为该日路段数组;表名沿用 drive_days,语义已泛化)
 -- legs: [{ id, from:{name,lat,lng}, to:{name,lat,lng},
---          drive_min, km, tolls,           -- 驾车时长(分)/里程(km)/过路费(元)
+--          mode,                           -- car=自驾 / transit=公交地铁 / walk=步行 /
+--                                          -- rail=高铁火车 / flight=飞机 / bus=大巴 / charter=包车 / other
+--          drive_min, km, tolls,           -- 路面交通时长(分)/里程(km)/过路费(元)
+--          transit_min, walk_min, leg_min, -- 其它方式时长(分钟);legMinutes() 会兜底取第一个可用值
+--          ref_no, price, seat, booked,    -- 城际票务:车次/航班号、票价、座位、是否已订
 --          roads: [{kind,label,km}],       -- 途经道路分类汇总(高速/国道/省道/…)
 --          geometry: [[lat,lng],…],        -- 真实路线折线(WGS84,≤200 点)
 --          time, note }]

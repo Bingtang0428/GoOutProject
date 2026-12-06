@@ -1,4 +1,4 @@
-﻿// ============================================================
+// ============================================================
 // 计划内容状态(路线/食宿/TODO/攻略/提醒)
 //
 // ★ 与 Supabase 的交互说明(关键部分均有注释)
@@ -19,6 +19,8 @@ import { supabase, isSupabase } from '@/api/supabase'
 import { useAuthStore } from '@/stores/auth'
 import * as localDb from '@/api/localDb'
 import { eachDayISO } from '@/utils/date'
+import { describeBackendError } from '@/utils/backend'
+import { legMinutes } from '@/utils/transport'
 import { toast } from '@/composables/toast'
 
 /** 实体 key ↔ Supabase 表名 映射 */
@@ -61,14 +63,29 @@ export const useContentStore = defineStore('content', () => {
   const rows = reactive({})
   const channels = {}
   const pollTimers = {} // 实时通道不可用时的兜底轮询
+  /** planId -> 加载失败信息;界面据此提示「连不上后端」而不是显示空列表 */
+  const loadErrors = reactive({})
+  /** planId -> 是否正在重试 */
+  const retrying = reactive({})
 
   async function pollRemote(planId) {
     // 网络不允许 WebSocket(实时通道 CLOSED)时,退化为周期性拉取,
     // 保证「他人改动 / 本机刷新」能自愈同步
+    if (!supabase) return
+    let failed = null
     for (const [key, table] of Object.entries(TABLES)) {
-      const { data, error } = await supabase.from(table).select('*').eq('plan_id', planId)
-      if (!error && data && rows[planId]) rows[planId][key] = data
+      try {
+        const { data, error } = await supabase.from(table).select('*').eq('plan_id', planId)
+        if (!error && data && rows[planId]) rows[planId][key] = data
+        else if (error && !failed) failed = error
+      } catch (e) {
+        if (!failed) failed = e
+      }
     }
+    // 轮询顺带做「自愈」:连不上就亮错误,恢复后自动撤掉提示
+    if (!rows[planId]) return
+    if (failed) loadErrors[planId] = describeBackendError(failed)
+    else if (loadErrors[planId]) delete loadErrors[planId]
   }
 
   function ensureBucket(planId) {
@@ -437,24 +454,73 @@ export const useContentStore = defineStore('content', () => {
       for (const key of CONTENT_KEYS) {
         rows[planId][key] = localDb.loadContent(planId, key)
       }
+      delete loadErrors[planId]
     } else {
       // Supabase:并发拉取各表(按创建时间正序,保证展示稳定)
+      const failures = []
       const selects = Object.entries(TABLES).map(async ([key, table]) => {
-        const { data, error } = await supabase
-          .from(table)
-          .select('*')
-          .eq('plan_id', planId)
-          .order('created_at', { ascending: true })
-        if (!error && data) rows[planId][key] = data
-        else console.warn(`[content] 拉取 ${table} 失败:`, error?.message)
+        try {
+          const { data, error } = await supabase
+            .from(table)
+            .select('*')
+            .eq('plan_id', planId)
+            .order('created_at', { ascending: true })
+          if (!error && data) {
+            rows[planId][key] = data
+            return
+          }
+          console.warn(`[content] 拉取 ${table} 失败:`, error?.message)
+          failures.push({ table, error })
+        } catch (e) {
+          // fetch 层异常(域名解析失败 / 断网)也按失败处理
+          console.warn(`[content] 拉取 ${table} 异常:`, e?.message || e)
+          failures.push({ table, error: e })
+        }
       })
       await Promise.all(selects)
+      rows[planId]._loading = false
+      if (failures.length) {
+        loadErrors[planId] = describeBackendError(failures[0].error)
+        // 全部失败 → 后端整体不可用,不再补占位行(否则会连续产生失败请求)
+        if (failures.length === selects.length) return
+      } else {
+        delete loadErrors[planId]
+      }
       // 纯轮询同步模式(不创建 WebSocket 通道,避免网络噪音)
       channels[planId] = 'poll'
       startPoll(planId)
     }
-    await ensureDayRows(plan)
+    try {
+      await ensureDayRows(plan)
+    } catch (e) {
+      // 补占位行失败不应该让整个加载流程抛出(否则 _loading 会卡住)
+      console.warn('[content] 补全每日占位失败:', e?.message || e)
+    }
     rows[planId]._loading = false
+  }
+
+  /** 某计划的加载失败信息(无则 null) */
+  function loadErrorOf(planId) {
+    return (planId && loadErrors[planId]) || null
+  }
+
+  /**
+   * 手动重试:清空该计划缓存后重新拉取(失败会再次写入 loadErrors)。
+   * 不清空会被 ensureLoaded 的「已加载」判断挡住。
+   */
+  async function retryLoad(plan) {
+    if (!plan?.id) return
+    const planId = plan.id
+    if (retrying[planId]) return
+    retrying[planId] = true
+    try {
+      detachRemote(planId)
+      delete rows[planId]
+      delete loadErrors[planId]
+      await ensureLoaded(plan)
+    } finally {
+      retrying[planId] = false
+    }
   }
 
   /**
@@ -526,6 +592,8 @@ export const useContentStore = defineStore('content', () => {
   function dropPlan(planId) {
     detachRemote(planId)
     delete rows[planId]
+    delete loadErrors[planId]
+    delete retrying[planId]
     if (!isSupabase) localDb.dropPlan(planId)
   }
 
@@ -1603,7 +1671,7 @@ export const useContentStore = defineStore('content', () => {
         if (external) toast('检测到他人同时修改,已自动合并', 'info', 3000)
       } else {
         applyById(planId, 'drive', latest)
-        if (external) toast('该日自驾正被他人修改,已刷新为最新', 'info', 3400)
+        if (external) toast('该日行程正被他人修改,已刷新为最新', 'info', 3400)
       }
       return
     }
@@ -1635,11 +1703,16 @@ export const useContentStore = defineStore('content', () => {
   async function removeDriveLeg(planId, date, legId) {
     const row = findDriveDay(planId, date)
     if (!row) return 0
+    const leg = (row.legs || []).find((l) => l.id === legId)
     await setDriveLegs(
       planId,
       date,
       (row.legs || []).filter((l) => l.id !== legId)
     )
+    // 该段若记过分账,删段时顺带撤回对应票务账单
+    if (leg?.bill_id && rows[planId]?.bills?.some((b) => b.id === leg.bill_id)) {
+      await remoteDelete(planId, 'bills', 'bills', leg.bill_id)
+    }
     // 该段若曾同步进路线,删段时顺带清理其目的地(连同悬空评论)
     return pruneDriveMarkers(planId, date)
   }
@@ -1696,7 +1769,7 @@ export const useContentStore = defineStore('content', () => {
           place: firstFrom.name,
           lat: firstFrom.lat ?? null,
           lng: firstFrom.lng ?? null,
-          note: '自驾出发点',
+          note: '交通出发点',
           drv_from: true
         })
         touchedDay = true
@@ -1706,12 +1779,23 @@ export const useContentStore = defineStore('content', () => {
         const t = lg.to || {}
         if (!t.name) continue
         const i = dests.findIndex((d) => d.drv_leg === lg.id)
+        // ★ 泛化:按路段方式写入对应的时长字段,并把方式/票务一起带进路线
+        const mode = lg.mode || 'car'
+        const minKey = { car: 'drive_min', charter: 'drive_min', transit: 'transit_min', walk: 'walk_min' }[mode] || 'leg_min'
         const base = {
           place: t.name,
           lat: t.lat ?? null,
           lng: t.lng ?? null,
-          drive_min: lg.drive_min ?? null,
+          mode,
+          drive_min: null,
+          transit_min: null,
+          walk_min: null,
+          leg_min: null,
+          [minKey]: legMinutes(lg),
           distance_km: lg.km ?? null,
+          ref_no: lg.ref_no || '',
+          price: lg.price ?? null,
+          booked: Boolean(lg.booked),
           drive_tolls: lg.tolls ?? null,
           drive_roads: Array.isArray(lg.roads) ? lg.roads : [],
           drive_geo: Array.isArray(lg.geometry) && lg.geometry.length > 1 ? lg.geometry : [],
@@ -1725,7 +1809,12 @@ export const useContentStore = defineStore('content', () => {
         }
         const d = dests[i]
         let dirty = false
-        for (const k of ['place', 'lat', 'lng', 'drive_min', 'distance_km', 'drive_tolls', 'drive_roads', 'drive_geo', 'drive_segs']) {
+        for (const k of [
+          'place', 'lat', 'lng', 'mode',
+          'drive_min', 'transit_min', 'walk_min', 'leg_min',
+          'distance_km', 'ref_no', 'price', 'booked',
+          'drive_tolls', 'drive_roads', 'drive_geo', 'drive_segs'
+        ]) {
           const v = base[k]
           if (JSON.stringify(d[k]) !== JSON.stringify(v)) {
             d[k] = v
@@ -1774,6 +1863,9 @@ export const useContentStore = defineStore('content', () => {
   return {
     rowsOf,
     ensureLoaded,
+    loadErrorOf,
+    retryLoad,
+    retrying,
     ensureDayRows,
     detachRemote,
     dropPlan,

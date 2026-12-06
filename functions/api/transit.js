@@ -108,6 +108,16 @@ export async function onRequestGet(context) {
     const steps = []
     const segs = best.segments || []
 
+    // ★ 折线:把每段的步行/公交 polyline 依次拼起来,供地图绘制真实公交路线
+    const geometry = []
+    const pushLine = (str) => {
+      if (typeof str !== 'string') return
+      for (const pair of str.split(';')) {
+        const [lng, lat] = pair.split(',').map(Number)
+        if (Number.isFinite(lng) && Number.isFinite(lat)) geometry.push({ lat, lng })
+      }
+    }
+
     for (const seg of segs) {
       const bus = seg.bus?.buslines?.[0]
       const rail = seg.railway
@@ -132,6 +142,7 @@ export async function onRequestGet(context) {
           via_stops: Number(bus.via_num) || 0,
           min: Math.max(1, Math.ceil((Number(bus.duration) || 0) / 60))
         })
+        pushLine(bus.polyline)
         continue
       }
       if (hasRail) {
@@ -142,10 +153,12 @@ export async function onRequestGet(context) {
           to: rail.arrival_stop?.name || '',
           min: Math.max(1, Math.ceil((Number(rail.time) || 0) / 60))
         })
+        pushLine(rail.polyline)
         continue
       }
       if (hasTaxi) {
         steps.push({ mode: 'TAXI', line: '打车', min: Math.max(1, Math.ceil((Number(taxi.duration) || 0) / 60)) })
+        pushLine(taxi.polyline)
         continue
       }
       if (hasWalk) {
@@ -156,6 +169,7 @@ export async function onRequestGet(context) {
           .join(';')
           .slice(0, 80)
         steps.push({ mode: 'WALK', line: '步行', walk_m: Math.round(walkDist), walk_min: wmin, instruction: instr })
+        for (const s of walk.steps || []) pushLine(s.polyline)
         continue
       }
       // 进/出站等辅助段,忽略不计入乘车
@@ -171,7 +185,8 @@ export async function onRequestGet(context) {
       walking_m: Number(best.walking_distance) || 0,
       segCount: segs.length,
       segKinds: segs.map((s) => Object.keys(s || {}).join('+')).slice(0, 12),
-      steps: steps.slice(0, 24)
+      steps: steps.slice(0, 24),
+      geometry: geometry.slice(0, 300)
     })
   } catch (e) {
     return json({ ok: false, reason: String(e && e.message) || 'network_error' })

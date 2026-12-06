@@ -17,6 +17,7 @@ import { uid, makeUuid, isUuid, missingColumn } from '@/utils/misc'
 import { supabase, isSupabase } from '@/api/supabase'
 import * as localDb from '@/api/localDb'
 import { useAuthStore } from '@/stores/auth'
+import { describeBackendError } from '@/utils/backend'
 
 const CURRENT_KEY = 'tx:current-plan'
 const TRASH_KEY = 'tx:trash-plans' // 演示模式:回收站(计划快照,内容仍在各自 key 下)
@@ -39,6 +40,10 @@ export const usePlansStore = defineStore('plans', () => {
   const currentId = ref(localStorage.getItem(CURRENT_KEY) || null)
   const loaded = ref(false)
   let initPromise = null // 防止并发重复 init 造成实时通道重复订阅
+  /** 云端拉取失败信息(演示模式恒为 null);见 utils/backend.js */
+  const loadError = ref(null)
+  const retrying = ref(false)
+  let pollStarted = false // 计划级轮询只启动一次
 
   const currentPlan = computed(() => plans.value.find((p) => p.id === currentId.value) || null)
 
@@ -51,30 +56,81 @@ export const usePlansStore = defineStore('plans', () => {
   function init() {
     if (loaded.value) return Promise.resolve()
     if (initPromise) return initPromise
-    initPromise = (async () => {
-      if (!isSupabase) {
-        plans.value = ensureLocal()
-      } else {
-        // Supabase:首次拉取 + 计划级纯轮询同步(每 60s),不建 WebSocket
-        const { data, error } = await supabase.from('plans').select('*').order('created_at', { ascending: false })
-        if (!error) plans.value = (data || []).map(normalize)
-        window.setInterval(async () => {
-          const { data: again } = await supabase.from('plans').select('*').order('created_at', { ascending: false })
-          if (again) plans.value = again.map(normalize)
-        }, 60000)
-      }
-      loaded.value = true
-      if (!currentId.value && plans.value.length) currentId.value = plans.value[0].id
-    })().finally(() => {
+    initPromise = doLoad().finally(() => {
       initPromise = null
     })
     return initPromise
+  }
+
+  async function doLoad() {
+    if (!isSupabase) {
+      plans.value = ensureLocal()
+      loadError.value = null
+    } else {
+      await fetchRemotePlans()
+      startPolling()
+    }
+    loaded.value = true
+    if (!currentId.value && plans.value.length) currentId.value = plans.value[0].id
+  }
+
+  /**
+   * 拉取全部计划。
+   * ★ 失败时不覆盖已有列表,只记录 loadError —— 界面据此提示「连不上后端」,
+   *   而不是把「查询失败」表现成「你没有任何计划」。
+   */
+  async function fetchRemotePlans() {
+    if (!isSupabase) return true
+    let data = null
+    let error = null
+    try {
+      const res = await supabase.from('plans').select('*').order('created_at', { ascending: false })
+      data = res.data
+      error = res.error
+    } catch (e) {
+      error = e // fetch 层异常(如域名解析失败)也归入同一处理
+    }
+    if (error) {
+      loadError.value = describeBackendError(error)
+      console.warn('[plans] 读取计划失败:', loadError.value.detail || error)
+      return false
+    }
+    loadError.value = null
+    plans.value = (data || []).map(normalize)
+    return true
+  }
+
+  function startPolling() {
+    if (pollStarted) return
+    pollStarted = true
+    // 计划级纯轮询(每 60s):失败只更新 loadError,成功后自动清除提示
+    window.setInterval(() => {
+      if (isSupabase) fetchRemotePlans()
+    }, 60000)
+  }
+
+  /** 手动重试:清空错误并重新拉取(失败会再次落到 loadError) */
+  async function reload() {
+    if (retrying.value) return
+    retrying.value = true
+    try {
+      loadError.value = null
+      if (!isSupabase) {
+        plans.value = ensureLocal()
+        return
+      }
+      await fetchRemotePlans()
+      if (!currentId.value && plans.value.length) currentId.value = plans.value[0].id
+    } finally {
+      retrying.value = false
+    }
   }
 
   /** 兼容旧数据:补齐 owner_id/members/viewers 字段 */
   function normalize(p) {
     if (!p.members || !Array.isArray(p.members)) p.members = []
     if (!p.viewers || !Array.isArray(p.viewers)) p.viewers = []
+    if (!p.travel_mode) p.travel_mode = 'drive' // 旧计划一律按自驾处理,行为不变
     if (!p.owner_id) {
       // 旧数据无创建者:以第一位参与者作为创建者
       p.owner_id = p.members[0]?.id || null
@@ -153,6 +209,7 @@ export const usePlansStore = defineStore('plans', () => {
       gradient: payload.gradient ?? 0,
       budget: payload.budget ?? null,
       currency: payload.currency || 'CNY',
+      travel_mode: payload.travel_mode || 'drive',
       owner_id: self.id,
       members,
       viewers: []
@@ -263,6 +320,7 @@ export const usePlansStore = defineStore('plans', () => {
       gradient: src.gradient ?? 0,
       budget: src.budget ?? null,
       currency: src.currency || 'CNY',
+      travel_mode: src.travel_mode || 'drive',
       owner_id: me?.id || src.owner_id,
       members: (src.members || []).slice(),
       viewers: (src.viewers || []).slice()
@@ -445,7 +503,10 @@ export const usePlansStore = defineStore('plans', () => {
     currentId,
     currentPlan,
     loaded,
+    loadError,
+    retrying,
     init,
+    reload,
     setCurrent,
     createPlan,
     updatePlan,

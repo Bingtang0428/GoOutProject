@@ -9,6 +9,7 @@ import { useContentStore } from '@/stores/content'
 import { fmtDay, fmtRange } from '@/utils/date'
 import { pastelOf } from '@/utils/misc'
 import { money as fmtMoney } from '@/utils/money'
+import { legMinutes } from '@/utils/transport'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -48,10 +49,10 @@ function tagOf(x) {
 const dayTodos = (n) => todos.value.filter((t) => Number(t.day) === n)
 
 const totalDest = computed(() => days.value.reduce((n, d) => n + (d.destinations?.length || 0), 0))
-const driveMin = computed(() =>
-  days.value.reduce((s, d) => s + (d.destinations || []).reduce((a, x) => a + (Number(x.drive_min) || 0), 0), 0)
+const travelMin = computed(() =>
+  days.value.reduce((s, d) => s + (d.destinations || []).reduce((a, x) => a + (Number(legMinutes(x)) || 0), 0), 0)
 )
-const estKm = computed(() => Math.round((driveMin.value / 60) * 65))
+const estKm = computed(() => Math.round((travelMin.value / 60) * 65))
 const totalSpent = computed(() => bills.value.reduce((s, b) => s + Number(b.amount || 0), 0))
 const budget = computed(() => Number(props.plan.budget) || 0)
 const peopleCount = computed(() => Math.max(1, props.plan.members?.length || 1))

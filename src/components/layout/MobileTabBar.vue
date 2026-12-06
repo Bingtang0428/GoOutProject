@@ -1,11 +1,14 @@
-﻿<script setup>
-// 移动端(<768px)底部固定 Tab 栏:7 个功能模块(触控友好版)
-defineProps({
-  active: { type: String, default: 'route' }
+<script setup>
+// 移动端(<768px)底部固定 Tab 栏(触控友好版)
+// tabs 可由页面传入(如交通模块按计划出行方式改名为 自驾/交通);不传则用默认 9 项
+import { computed } from 'vue'
+const props = defineProps({
+  active: { type: String, default: 'route' },
+  tabs: { type: Array, default: null }
 })
 const emit = defineEmits(['change'])
 
-const TABS = [
+const DEFAULT_TABS = [
   { key: 'today', icon: 'fa-sun', label: '今日' },
   { key: 'route', icon: 'fa-route', label: '路线' },
   { key: 'drive', icon: 'fa-car-side', label: '自驾' },
@@ -16,6 +19,8 @@ const TABS = [
   { key: 'bill', icon: 'fa-scale-balanced', label: '分账' },
   { key: 'transit', icon: 'fa-plane-departure', label: '交通' }
 ]
+
+const TABS = computed(() => (props.tabs?.length ? props.tabs : DEFAULT_TABS))
 
 defineExpose({ TABS })
 </script>

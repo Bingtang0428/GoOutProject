@@ -10,6 +10,7 @@ import { useContentStore } from '@/stores/content'
 import { usePresenceStore } from '@/stores/presence'
 import { fmtDay } from '@/utils/date'
 import { memberOf } from '@/utils/misc'
+import { isDrivePlan } from '@/utils/transport'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseTag from '@/components/ui/BaseTag.vue'
@@ -89,7 +90,9 @@ const summary = computed(() => {
 const legsOf = (personId, direction) => transits.value.filter((t) => t.person?.id === personId && t.direction === direction)
 
 function personStatus(p) {
-  if (p.id === props.plan.owner_id) return '创建者 · 自驾从集合点出发'
+  if (p.id === props.plan.owner_id) {
+    return isDrivePlan(props.plan) ? '创建者 · 自驾从集合点出发' : '创建者 · 无需外部大交通'
+  }
   const ins = legsOf(p.id, 'in')
   if (!ins.length) return '未补充到达方式'
   const cars = ins.filter((t) => t.mode === 'car')

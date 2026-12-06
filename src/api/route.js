@@ -145,6 +145,7 @@ export async function transitLeg(a, b, city = '') {
       km: j.km,
       cost: j.cost ?? 0,
       steps: Array.isArray(j.steps) ? j.steps : [],
+      geometry: Array.isArray(j.geometry) ? j.geometry : [], // 公交/步行真实折线(GCJ-02)
       fromApi: true,
       segCount: Number(j.segCount) || 0,
       segKinds: Array.isArray(j.segKinds) ? j.segKinds : []
@@ -166,7 +167,7 @@ export async function walkingLeg(a, b) {
     const res = await fetch(u.toString())
     const j = await res.json()
     if (!j?.ok) return null
-    return { min: j.min, km: j.km, steps: Array.isArray(j.steps) ? j.steps : [] }
+    return { min: j.min, km: j.km, steps: Array.isArray(j.steps) ? j.steps : [], geometry: Array.isArray(j.geometry) ? j.geometry : [] }
   } catch {
     return null
   }

@@ -11,8 +11,18 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { makeUuid } from '@/utils/misc'
 import { supabase, isSupabase } from '@/api/supabase'
+import { describeBackendError } from '@/utils/backend'
 
 const LS_KEY = 'tx:user'
+
+/** 把 RPC 失败翻译成人话:网络/DNS 失败时直接说「连不上后端」,而不是抛英文 */
+function rpcErrorText(action, error) {
+  const info = describeBackendError(error)
+  if (info.kind === 'network') {
+    return `${info.title}:连不上 ${info.host || '后端服务'}。请到 Supabase 控制台确认项目是否被暂停/删除,恢复后再试。`
+  }
+  return `${action}:${error?.message || '请稍后重试'}`
+}
 
 function readLocalUser() {
   try {
@@ -56,12 +66,20 @@ export const useAuthStore = defineStore('auth', () => {
     if (pwd.length < 4) throw new Error('密码至少 4 位')
     if (!raw) throw new Error('请输入邀请码')
 
-    const { data, error } = await supabase.rpc('register_account', {
-      p_name: name,
-      p_password: pwd,
-      p_code: raw
-    })
-    if (error) throw new Error(`注册服务不可用:${error.message || '请稍后重试'}`)
+    let data = null
+    let error = null
+    try {
+      const res = await supabase.rpc('register_account', {
+        p_name: name,
+        p_password: pwd,
+        p_code: raw
+      })
+      data = res.data
+      error = res.error
+    } catch (e) {
+      error = e // fetch 层异常(断网/域名解析失败)
+    }
+    if (error) throw new Error(rpcErrorText('注册服务不可用', error))
     if (!data?.ok) {
       const reason = {
         name_taken: '该昵称已被注册,换一个或直接登录',
@@ -83,11 +101,19 @@ export const useAuthStore = defineStore('auth', () => {
     if (!name) throw new Error('请输入昵称')
     if (!password) throw new Error('请输入密码')
 
-    const { data, error } = await supabase.rpc('login_account', {
-      p_name: name,
-      p_password: password
-    })
-    if (error) throw new Error(`登录服务不可用:${error.message || '请稍后重试'}`)
+    let data = null
+    let error = null
+    try {
+      const res = await supabase.rpc('login_account', {
+        p_name: name,
+        p_password: password
+      })
+      data = res.data
+      error = res.error
+    } catch (e) {
+      error = e
+    }
+    if (error) throw new Error(rpcErrorText('登录服务不可用', error))
     if (!data?.ok) {
       const reason = {
         account_not_found: '账号不存在,请先用邀请码注册',

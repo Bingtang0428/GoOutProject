@@ -4,6 +4,7 @@ import { PASTEL_GRADS } from '@/utils/misc'
 import { CURRENCIES } from '@/utils/money'
 import { uid } from '@/utils/misc'
 import { todayISO } from '@/utils/date'
+import { TRAVEL_MODES, planTravelMode, planModeMeta } from '@/utils/transport'
 import { useAuthStore } from '@/stores/auth'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
@@ -29,11 +30,14 @@ const form = reactive({
   gradient: 0,
   budget: '',
   currency: 'CNY',
+  travel_mode: 'drive',
   memberName: '',
   members: []
 })
 const saving = ref(false)
 const dateError = ref('')
+
+const modeMeta = computed(() => planModeMeta({ travel_mode: form.travel_mode }))
 
 const dateInvalid = computed(
   () => Boolean(form.start_date && form.end_date && form.end_date <= form.start_date)
@@ -50,6 +54,7 @@ function reset() {
   form.gradient = p?.gradient ?? 0
   form.budget = p?.budget ? String(p.budget) : ''
   form.currency = p?.currency || 'CNY'
+  form.travel_mode = planTravelMode(p)
   form.members = p?.members?.map((m) => ({ ...m })) || []
   form.memberName = ''
 }
@@ -94,6 +99,7 @@ async function save() {
       gradient: form.gradient,
       budget: form.budget === '' ? null : Number(form.budget) || 0,
       currency: form.currency,
+      travel_mode: form.travel_mode,
       members
     })
     emit('update:modelValue', false)
@@ -118,9 +124,29 @@ async function save() {
 
       <div>
         <label class="flabel">
-          集合城市(创建者设置,队员大交通自动带入)
-          <InfoHint align="left" text="大家先汇合的城市;队员在大交通里会自动带入,可按自己行程修改。" />
+          出行方式
+          <InfoHint align="left" text="决定默认的路段交通方式、模块标题与导出措辞;计划建好后随时可改。" />
         </label>
+        <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <button
+            v-for="m in TRAVEL_MODES"
+            :key="m.key"
+            type="button"
+            class="flex flex-col items-center gap-1.5 rounded-[12px] border px-2 py-3 text-[12.5px] font-semibold transition-all duration-200 active:scale-95"
+            :class="form.travel_mode === m.key
+              ? 'border-primary bg-primary/10 text-primary'
+              : 'border-line bg-surface-2/50 text-ink-soft hover:border-primary/40'"
+            @click="form.travel_mode = m.key"
+          >
+            <i :class="`fa-solid ${m.icon}`" class="text-[16px]" aria-hidden="true"></i>
+            {{ m.label }}
+          </button>
+        </div>
+        <p class="muted mt-1.5 text-[11.5px]">{{ modeMeta.desc }}</p>
+      </div>
+
+      <div>
+        <label class="flabel">集合城市(创建者设置,队员大交通自动带入)</label>
         <CityInput v-model="form.start_city" placeholder="选择集合城市(省市)" />
       </div>
 

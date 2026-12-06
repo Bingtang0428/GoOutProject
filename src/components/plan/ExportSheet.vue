@@ -11,6 +11,7 @@ import { fmtDay, fmtRange, fmtSavedAt, todayISO, relKey } from '@/utils/date'
 import { pastelOf } from '@/utils/misc'
 import { money as fmtMoney } from '@/utils/money'
 import { fmtTransitSteps, fmtMinute } from '@/api/route'
+import { legMinutes, legModeLabel } from '@/utils/transport'
 import InfoHint from '@/components/ui/InfoHint.vue'
 
 const props = defineProps({
@@ -61,13 +62,15 @@ function roadsViaText(lg) {
 }
 const todos = computed(() => content.rowsOf(props.plan.id, 'todos'))
 
-/** 某目的地的「上一站→本站」路程描述 */
+/** 某目的地的「上一站→本站」路程描述(任意交通方式) */
 function legText(x) {
-  if (x.mode === 'walk' && x.walk_min) return `步行约 ${fmtMinute(x.walk_min)}${x.distance_km ? ' · ' + x.distance_km + 'km' : ''}`
   if (x.mode === 'transit' && x.transit_detail?.length) return fmtTransitSteps(x.transit_detail)
-  if (x.mode === 'transit' && x.transit_min) return `公交约 ${fmtMinute(x.transit_min)}`
-  if (x.drive_min) return `自驾约 ${fmtMinute(x.drive_min)}${x.distance_km ? ' · ' + x.distance_km + 'km' : ''}`
-  return ''
+  const min = legMinutes(x)
+  if (!min && !x.distance_km) return ''
+  const parts = []
+  if (min) parts.push(`${legModeLabel(x.mode)}约 ${fmtMinute(min)}`)
+  if (x.distance_km) parts.push(`${x.distance_km}km`)
+  return parts.join(' · ')
 }const transits = computed(() => content.rowsOf(props.plan.id, 'transits'))
 const reminders = computed(() => content.rowsOf(props.plan.id, 'reminders'))
 const bills = computed(() => content.rowsOf(props.plan.id, 'bills'))
@@ -194,7 +197,7 @@ const grad = computed(() => {
                 <!-- 抬头 -->
                 <div class="rounded-[16px] p-6" :style="{ background: grad }">
                   <p class="text-[12px] font-bold tracking-[0.18em]" style="color:#8a2b45">
-                    兔兔同行 · 自驾旅行企划 <span style="opacity:.6">/ TOGETHER TRIP</span>
+                    兔兔同行 · 旅行企划 <span style="opacity:.6">/ TOGETHER TRIP</span>
                   </p>
                   <h1 class="mt-2 text-[24px] font-bold" style="color:#3d2931">{{ plan.name }}</h1>
                   <p class="mt-1 text-[13px]" style="color:#6d4a58">
@@ -256,13 +259,16 @@ const grad = computed(() => {
                     </div>
                   </div>
                   <p v-else class="text-[12px] italic" style="color:#9a7a86">待安排</p>
-                  <!-- 当日自驾明细(起终点/时长/里程/过路/途经道路) -->
+                  <!-- 当日交通明细(方式/起终点/时长/里程/过路/票务/途经道路) -->
                   <p v-if="driveOf(d.date)?.legs?.length" class="mt-1.5 space-y-0.5 border-l-2 pl-2" style="border-color:#f3d9e2">
                     <span v-for="(lg, li) in driveOf(d.date).legs" :key="lg.id" class="block text-[11.5px] leading-5" style="color:#6d4a58">
-                      <b>自驾{{ li + 1 }}</b>{{ lg.from?.name || '出发地' }} → {{ lg.to?.name }}
-                      <template v-if="lg.drive_min"> · {{ lg.drive_min }} 分钟</template>
+                      <b>{{ legModeLabel(lg.mode) }}{{ li + 1 }}</b>{{ lg.from?.name || '出发地' }} → {{ lg.to?.name }}
+                      <template v-if="legMinutes(lg)"> · {{ legMinutes(lg) }} 分钟</template>
                       <template v-if="lg.km"> · {{ lg.km }}km</template>
                       <template v-if="lg.tolls"> · 过路约 ¥{{ lg.tolls }}</template>
+                      <template v-if="lg.ref_no"> · {{ lg.ref_no }}</template>
+                      <template v-if="lg.price"> · ¥{{ lg.price }}</template>
+                      <template v-if="lg.booked"> · 已订</template>
                       <template v-if="roadsViaText(lg)"> · 经 {{ roadsViaText(lg) }}</template>
                     </span>
                   </p>

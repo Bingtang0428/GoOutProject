@@ -1,4 +1,4 @@
-﻿<script setup>
+<script setup>
 // ============================================================
 // 路线规划
 //  - 「列表」:时间轴逐日展示目的地
@@ -13,9 +13,10 @@ import { useAuthStore } from '@/stores/auth'
 import { usePresenceStore } from '@/stores/presence'
 import { fmtDay, dayIndex, eachDayISO, parseISO } from '@/utils/date'
 import { uid, PASTEL_GRADS, memberOf } from '@/utils/misc'
-import { geocodePlace, navUrl, wgs2gcj } from '@/api/geocode'
+import { geocodePlace, navUrl, wgs2gcj, gcj2wgs } from '@/api/geocode'
 import { fetchDailyWeather, wxMeta, wxTempText } from '@/api/weather'
-import { drivingLeg, transitMinutes, fmtMinute, fmtRoadsText, transitLeg, walkingLeg, walkEstimate } from '@/api/route'
+import { drivingLeg, transitMinutes, fmtMinute, fmtRoadsText, transitLeg, walkingLeg, walkEstimate, distKm } from '@/api/route'
+import { legMinutes, legModeMeta, defaultLegMode, isRoadMode, LEG_MODES } from '@/utils/transport'
 import { isSupabase } from '@/api/supabase'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
@@ -198,6 +199,7 @@ async function autoCalcLeg(day, dest) {
         walk_min: leg.min,
         distance_km: leg.km,
         leg_detail: leg.steps || [],
+        leg_geo: leg.geometry?.length ? leg.geometry.map((g) => gcj2wgs(g.lat, g.lng)) : [],
         leg_estimated: !leg.steps?.length
       })
     } else if (mode === 'transit') {
@@ -208,6 +210,7 @@ async function autoCalcLeg(day, dest) {
           distance_km: leg.km,
           transit_detail: leg.steps || [],
           transit_cost: leg.cost || 0,
+          leg_geo: leg.geometry?.length ? leg.geometry.map((g) => gcj2wgs(g.lat, g.lng)) : [],
           leg_estimated: false,
           leg_from_api: true,
           leg_error: '',
@@ -228,7 +231,7 @@ async function autoCalcLeg(day, dest) {
           leg_error: leg?.error || 'no_route'
         })
       }
-    } else {
+    } else if (isRoadMode(mode)) {
       const leg = await drivingLeg(a, b)
       if (!leg?.min) return false
       await store.updateDestinationFields(props.plan.id, day.date, dest.id, {
@@ -239,6 +242,13 @@ async function autoCalcLeg(day, dest) {
         drive_roads: leg.roads || [],
         drive_segs: leg.segs || [],
         drive_geo: leg.geometry?.length ? leg.geometry : []
+      })
+    } else {
+      // 城际交通(高铁/飞机/大巴):没有实时班次,只估算里程,时长手填
+      const km = Math.round(distKm(a, b) * 1.1 * 10) / 10
+      await store.updateDestinationFields(props.plan.id, day.date, dest.id, {
+        distance_km: km,
+        leg_estimated: true
       })
     }
     if (view.value === 'map') drawSegments() // 地图同步刷新路段
@@ -252,11 +262,27 @@ async function autoCalcLeg(day, dest) {
 
 /** 该目的地是否已算好当前方式的时长 */
 function hasLeg(d) {
-  const m = d.mode || 'car'
-  if (m === 'walk') return Boolean(d.walk_min)
-  if (m === 'transit') return Boolean(d.transit_min)
-  return Boolean(d.drive_min)
+  return Boolean(legMinutes(d))
 }
+
+/** 该段实际的时长(分钟,按方式取) */
+const minOfDest = (d) => legMinutes(d)
+
+/** 该段时长写回哪个字段 */
+const minKeyOf = (d) => legModeMeta(d.mode || 'car').minKey || 'leg_min'
+
+/** 手填时长 → 写回对应方式的字段 */
+function setMinute(day, d, e) {
+  const key = minKeyOf(d)
+  const v = e.target.value ? Number(e.target.value) : null
+  store.updateDestinationFields(props.plan.id, day.date, d.id, { [key]: v })
+}
+
+/** 路线里可选的交通方式(市内 + 城际;包车/其他留给「交通规划」) */
+const ROUTE_MODES = LEG_MODES.filter((m) => ['car', 'transit', 'walk', 'rail', 'flight', 'bus'].includes(m.key))
+
+/** 该段方式元数据(模板用) */
+const modeMetaOf = (d) => legModeMeta(d.mode || 'car')
 
 /** 切换交通方式后立即重算 */
 async function setMode(day, dest, mode) {
@@ -388,14 +414,14 @@ async function toggleDriver(day, dest, person) {
   await store.updateDestinationFields(props.plan.id, day.date, dest.id, { drivers: next, driver: null })
 }
 
-/** 当日累计自驾分钟 ≥240(约 4 小时)时建议换手/休息 */
+/** 当日累计自驾分钟 ≥240(约 4 小时)时建议换手/休息(只统计路面方式) */
 function handoverFor(destId) {
   for (const day of days.value) {
     let acc = 0
     for (const x of day.destinations || []) {
-      acc += Number(x.drive_min) || 0
+      if (isRoadMode(x.mode || 'car')) acc += Number(x.drive_min) || 0
       if (x.id === destId) {
-        if (!x.drive_min) return false
+        if (!legMinutes(x)) return false
         return acc >= 240
       }
     }
@@ -448,19 +474,21 @@ function roadPiecesOf(it) {
     if (out.length) return out
   }
   if (haveGeo(it)) {
-    const pts = toDrawPts(it.dest.drive_geo)
+    const pts = toDrawPts(geoOf(it))
     const kind = it.dest.drive_roads?.[0]?.kind || ''
     return pts.length > 1 ? [{ pts, kind }] : []
   }
   return []
 }
 
-/** 给某段折线挂悬浮信息(时长/途经道路) */
+/** 给某段折线挂悬浮信息(方式/时长/途经道路) */
 function bindLegTooltip(seg, prev, cur, cross) {
-  if (!(cur.dest.drive_min || cur.dest.transit_min)) return
+  const min = minOfDest(cur.dest)
+  if (!min && !cur.dest.distance_km) return
+  const meta = legModeMeta(cur.dest.mode || 'car')
   const parts = []
-  if (cur.dest.drive_min) parts.push(`自驾约 ${fmtMinute(cur.dest.drive_min)}`)
-  if (cur.dest.transit_min) parts.push(`公交约 ${fmtMinute(cur.dest.transit_min)}`)
+  if (min) parts.push(`${meta.label}约 ${fmtMinute(min)}`)
+  if (cur.dest.distance_km) parts.push(`${cur.dest.distance_km} km`)
   const roads = fmtRoadsText(cur.dest.drive_roads)
   if (roads) parts.push(`经${roads}`)
   seg.bindTooltip(
@@ -516,7 +544,7 @@ function legStats(dayNum) {
       realKm += km
       hasKm = true
     } else {
-      estMinutes += Number(dest.drive_min) || 0
+      estMinutes += Number(legMinutes(dest)) || 0
     }
   }
   const estKm = (estMinutes / 60) * 65
@@ -538,10 +566,21 @@ function fmtHours(min) {
   return fmtMinute(min) || '0分钟'
 }
 
-/** 该段是否已有真实路网折线(dest 上的 drive_geo,WGS84) */
+/** 该段是否已有真实路线折线(路面用 drive_geo,公交/步行用 leg_geo,WGS84) */
 function haveGeo(it) {
-  const g = it?.dest?.drive_geo
-  return Array.isArray(g) && g.length > 1
+  const d = it?.dest
+  if (!d) return false
+  const drive = Array.isArray(d.drive_geo) && d.drive_geo.length > 1
+  const generic = Array.isArray(d.leg_geo) && d.leg_geo.length > 1
+  return Boolean(drive || generic)
+}
+
+/** 取该段的折线数组(优先路面路网,其次公交/步行路线) */
+function geoOf(it) {
+  const d = it?.dest
+  if (Array.isArray(d?.drive_geo) && d.drive_geo.length > 1) return d.drive_geo
+  if (Array.isArray(d?.leg_geo) && d.leg_geo.length > 1) return d.leg_geo
+  return []
 }
 
 /** 折线坐标投影:底图为高德(GCJ)时逐点转换,否则原样 */
@@ -560,6 +599,7 @@ async function ensureLegGeometries(items) {
   for (let i = 1; i < items.length; i++) {
     const cur = items[i]
     if (haveGeo(cur)) continue
+    if (!isRoadMode(cur.dest.mode || 'car')) continue // 公交/步行/城际不走路网接口
     const prev = items[i - 1]
     const a = prev.dest._wgs // 库内 WGS84;visItems 已注入
     const b = cur.dest._wgs
@@ -629,14 +669,16 @@ async function drawSegments() {
       continue
     }
 
-    // —— 默认按天着色(单天实线 / 跨天虚线)
+    // —— 默认按天着色(单天实线 / 跨天虚线;非路面方式无路网时用虚线)
+    const mode = cur.dest.mode || 'car'
+    const dashed = cross || (!haveGeo(cur) && !isRoadMode(mode))
     const color = cross ? '#7a4455' : SEG_COLORS[prev.di % SEG_COLORS.length]
-    const drawPts = haveGeo(cur) ? toDrawPts(cur.dest.drive_geo) : [pts[i - 1], pts[i]]
+    const drawPts = haveGeo(cur) ? toDrawPts(geoOf(cur)) : [pts[i - 1], pts[i]]
     const seg = L.polyline(drawPts, {
       color,
-      weight: cross ? 2.5 : 4,
-      opacity: cross ? 0.55 : 0.85,
-      dashArray: cross ? '5 8' : null,
+      weight: cross ? 2.5 : dashed && !cross ? 3 : 4,
+      opacity: cross ? 0.55 : dashed ? 0.7 : 0.85,
+      dashArray: dashed ? '5 8' : null,
       interactive: true
     }).addTo(routeLayer)
     bindLegTooltip(seg, prev, cur, cross)
@@ -735,7 +777,7 @@ function onDeleteDay(day) {
   store.deleteDayRow(props.plan.id, day.id)
 }
 const destEdit = ref(null) // {day, dest} | null(null=新增)
-const destForm = reactive({ date: '', geo: null, time: '', note: '', driveMin: '', mode: 'car' })
+const destForm = reactive({ date: '', geo: null, time: '', note: '', minutes: '', mode: 'car' })
 
 function openAdd(date) {
   destEdit.value = null
@@ -743,8 +785,8 @@ function openAdd(date) {
   destForm.geo = null
   destForm.time = ''
   destForm.note = ''
-  destForm.driveMin = ''
-  destForm.mode = 'car'
+  destForm.minutes = ''
+  destForm.mode = defaultLegMode(props.plan)
   showAdd.value = true
 }
 
@@ -758,7 +800,7 @@ function openDestEdit(day, dest) {
       : { name: dest.place, lat: null, lng: null }
   destForm.time = dest.time || ''
   destForm.note = dest.note || ''
-  destForm.driveMin = dest.drive_min || ''
+  destForm.minutes = legMinutes(dest) || ''
   destForm.mode = dest.mode || 'car'
   showAdd.value = true
 }
@@ -773,12 +815,18 @@ async function saveDest() {
   if (!place || !destForm.date || savingDest.value) return
   savingDest.value = true
   try {
+    // 时长只写入当前方式的字段,其余清空,避免换方式后残留旧值
+    const minKey = legModeMeta(destForm.mode).minKey || 'leg_min'
     const patch = {
       place,
       time: destForm.time || '',
       note: destForm.note.trim(),
-      drive_min: destForm.driveMin ? Number(destForm.driveMin) : null,
       mode: destForm.mode,
+      drive_min: null,
+      transit_min: null,
+      walk_min: null,
+      leg_min: null,
+      [minKey]: destForm.minutes ? Number(destForm.minutes) : null,
       lat: destForm.geo.lat ?? null,
       lng: destForm.geo.lng ?? null
     }
@@ -1248,64 +1296,34 @@ watch(
                       </span>
                     </p>
                     <p v-if="d.note" class="mt-0.5 text-[12.5px] leading-relaxed text-muted">{{ d.note }}</p>
-                    <!-- 交通方式:自驾 / 公交 / 步行(每天第一个行程无需选择) -->
+                    <!-- 交通方式:自驾 / 公交 / 步行 / 城际(每天第一个行程无需选择) -->
                     <div v-if="canEdit && di > 0" class="mt-1.5 flex flex-wrap items-center gap-1.5">
                       <InfoHint
                         align="left"
-                        text="选择从上一站到这里的交通方式;公交会给出地铁/公交/轮渡换乘明细,步行给出距离与时长。"
+                        text="选择从上一站到这里的交通方式;公交会给出地铁/公交/轮渡换乘明细,步行给出距离与时长,城际只估算里程、时长手填。"
                       />
                       <button
-                        v-for="m in [
-                          { key: 'car', icon: 'fa-car-side', label: '自驾' },
-                          { key: 'transit', icon: 'fa-bus-simple', label: '公交' },
-                          { key: 'walk', icon: 'fa-person-walking', label: '步行' }
-                        ]"
+                        v-for="m in ROUTE_MODES"
                         :key="m.key"
                         type="button"
                         class="chip !px-2 !py-0.5 !text-[11px] transition-all duration-150 active:scale-95"
                         :class="(d.mode || 'car') === m.key ? 'chip-brand' : 'chip-plain opacity-70'"
                         @click="setMode(day, d, m.key)"
                       >
-                        <i :class="`fa-solid ${m.icon}`" aria-hidden="true"></i>{{ m.label }}
+                        <i :class="`fa-solid ${m.icon}`" aria-hidden="true"></i>{{ m.short || m.label }}
                       </button>
-                      <span v-if="(d.mode || 'car') === 'car'" class="inline-flex items-center gap-1" title="从上一站自驾到这里大约多少分钟">
-                        <i class="fa-solid fa-car-side text-[10px] text-primary/50" aria-hidden="true"></i>
+                      <span class="inline-flex items-center gap-1" :title="`${modeMetaOf(d).label}大约多少分钟`">
+                        <i :class="`fa-solid ${modeMetaOf(d).icon}`" class="text-[10px] text-primary/50" aria-hidden="true"></i>
                         <input
                           type="number"
                           min="1"
                           class="drive-min-input"
-                          :value="d.drive_min ?? ''"
+                          :value="minOfDest(d) ?? ''"
                           placeholder="未填"
-                          @change="(e) => store.updateDestinationFields(plan.id, day.date, d.id, { drive_min: e.target.value ? Number(e.target.value) : null })"
+                          @change="(e) => setMinute(day, d, e)"
                         />
                         <span class="unit-suffix">分</span>
-                        <span v-if="d.drive_min > 60" class="muted text-[10.5px]">({{ fmtMinute(d.drive_min) }})</span>
-                      </span>
-                      <span v-else-if="d.mode === 'transit'" class="inline-flex items-center gap-1" title="公共交通大约多少分钟">
-                        <i class="fa-solid fa-bus-simple text-[10px] text-amber/80" aria-hidden="true"></i>
-                        <input
-                          type="number"
-                          min="1"
-                          class="drive-min-input"
-                          :value="d.transit_min ?? ''"
-                          placeholder="未填"
-                          @change="(e) => store.updateDestinationFields(plan.id, day.date, d.id, { transit_min: e.target.value ? Number(e.target.value) : null })"
-                        />
-                        <span class="unit-suffix">分</span>
-                        <span v-if="d.transit_min > 60" class="muted text-[10.5px]">({{ fmtMinute(d.transit_min) }})</span>
-                      </span>
-                      <span v-else class="inline-flex items-center gap-1" title="步行大约多少分钟">
-                        <i class="fa-solid fa-person-walking text-[10px] text-primary/60" aria-hidden="true"></i>
-                        <input
-                          type="number"
-                          min="1"
-                          class="drive-min-input"
-                          :value="d.walk_min ?? ''"
-                          placeholder="未填"
-                          @change="(e) => store.updateDestinationFields(plan.id, day.date, d.id, { walk_min: e.target.value ? Number(e.target.value) : null })"
-                        />
-                        <span class="unit-suffix">分</span>
-                        <span v-if="d.walk_min > 60" class="muted text-[10.5px]">({{ fmtMinute(d.walk_min) }})</span>
+                        <span v-if="minOfDest(d) > 60" class="muted text-[10.5px]">({{ fmtMinute(minOfDest(d)) }})</span>
                       </span>
                       <button
                         class="btn btn-soft btn-sm !px-2.5 !py-0.5 !text-[11px]"
@@ -1364,20 +1382,16 @@ watch(
                       <i class="fa-solid fa-person-walking text-[10px] text-primary/60" aria-hidden="true"></i>
                       步行全程约 {{ d.distance_km }} km · 约 {{ fmtMinute(d.walk_min) }}
                     </p>
-                    <!-- 只读展示 -->
-                    <p v-else-if="!canEdit && (d.drive_min || d.transit_min || d.walk_min)" class="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11.5px] text-muted/80">
-                      <template v-if="d.drive_min">
-                        <span><i class="fa-solid fa-car-side text-[10px]" aria-hidden="true"></i> 自驾约 {{ fmtMinute(d.drive_min) }}</span>
-                      </template>
-                      <template v-if="d.transit_min">
-                        <span><i class="fa-solid fa-bus-simple text-[10px]" aria-hidden="true"></i> 公交约 {{ fmtMinute(d.transit_min) }}</span>
-                      </template>
-                      <template v-if="d.walk_min">
-                        <span><i class="fa-solid fa-person-walking text-[10px]" aria-hidden="true"></i> 步行约 {{ fmtMinute(d.walk_min) }}</span>
-                      </template>
+                    <!-- 只读展示(任意交通方式) -->
+                    <p v-else-if="!canEdit && minOfDest(d)" class="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11.5px] text-muted/80">
+                      <span>
+                        <i :class="`fa-solid ${modeMetaOf(d).icon} text-[10px]`" aria-hidden="true"></i>
+                        {{ modeMetaOf(d).label }}约 {{ fmtMinute(minOfDest(d)) }}
+                      </span>
+                      <span v-if="d.distance_km">{{ d.distance_km }} km</span>
                     </p>
-                    <!-- 换手 / 司机安排(仅自驾段;公交/步行无司机,每天第一段也无需) -->
-                    <div v-if="di > 0 && (d.mode || 'car') === 'car'" class="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    <!-- 换手 / 司机安排(仅驾车段;公交/步行/城际无司机) -->
+                    <div v-if="di > 0 && isRoadMode(d.mode || 'car')" class="mt-1.5 flex flex-wrap items-center gap-1.5">
                       <i
                         class="fa-solid fa-arrows-rotate text-[10px]"
                         :class="handoverFor(d.id) ? 'text-amber' : 'text-primary/40'"
@@ -1631,16 +1645,12 @@ watch(
         </div>
         <div>
           <label class="flabel">到这里的交通方式</label>
-          <div class="flex gap-2">
+          <div class="flex flex-wrap gap-2">
             <button
-              v-for="m in [
-                { key: 'car', icon: 'fa-car-side', label: '自驾' },
-                { key: 'transit', icon: 'fa-bus-simple', label: '公共交通' },
-                { key: 'walk', icon: 'fa-person-walking', label: '步行' }
-              ]"
+              v-for="m in ROUTE_MODES"
               :key="m.key"
               type="button"
-              class="chip cursor-pointer !px-4 !py-2 transition-all duration-200 ease-out active:scale-95"
+              class="chip cursor-pointer !px-3.5 !py-2 transition-all duration-200 ease-out active:scale-95"
               :class="destForm.mode === m.key ? 'chip-brand' : 'chip-plain'"
               @click="destForm.mode = m.key"
             >
@@ -1650,12 +1660,12 @@ watch(
         </div>
         <div class="grid grid-cols-2 gap-4">
           <div>
-            <label class="flabel">自驾路段(距上一站,分钟)</label>
-            <input v-model.number="destForm.driveMin" type="number" min="1" class="field" placeholder="例如 80" />
+            <label class="flabel">路段用时(距上一站,分钟)</label>
+            <input v-model.number="destForm.minutes" type="number" min="1" class="field" placeholder="例如 80" />
           </div>
           <div class="flex items-end pb-1 text-[12px] leading-5 text-muted">
-            <i class="fa-solid fa-car-side mr-1.5 mt-0.5 text-amber" aria-hidden="true"></i>
-            自驾从上一个地点开到这里的时间,用于行程单与地图展示
+            <i :class="`fa-solid ${legModeMeta(destForm.mode).icon} mr-1.5 mt-0.5 text-amber`" aria-hidden="true"></i>
+            {{ legModeMeta(destForm.mode).label }}从上一个地点到这里的时间;留空则稍后自动计算
           </div>
         </div>
       </div>

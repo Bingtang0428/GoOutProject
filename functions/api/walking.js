@@ -39,12 +39,24 @@ export async function onRequestGet(context) {
       min: Math.max(1, Math.ceil((Number(s.duration) || 0) / 60))
     }))
 
+    // ★ 折线:高德步行 steps[].polyline 为 "lng,lat;lng,lat",拼成连续折线供地图绘制
+    const geometry = []
+    const pushLine = (str) => {
+      if (typeof str !== 'string') return
+      for (const pair of str.split(';')) {
+        const [lng, lat] = pair.split(',').map(Number)
+        if (Number.isFinite(lng) && Number.isFinite(lat)) geometry.push({ lat, lng })
+      }
+    }
+    for (const s of path.steps || []) pushLine(s.polyline)
+
     return json({
       ok: true,
       source: 'amap',
       min: Math.max(1, Math.ceil((Number(path.duration) || 0) / 60)),
       km: Math.round(((Number(path.distance) || 0) / 1000) * 100) / 100,
-      steps: steps.slice(0, 20)
+      steps: steps.slice(0, 20),
+      geometry: geometry.slice(0, 300)
     })
   } catch (e) {
     return json({ ok: false, reason: String(e && e.message) || 'network_error' })

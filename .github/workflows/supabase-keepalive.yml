@@ -1,0 +1,49 @@
+name: Supabase keep-alive
+
+# ============================================================
+# 免费版 Supabase 项目在一周内「数据库活跃度」过低时会被自动暂停,
+# 暂停期间项目域名停止解析,前端所有读写都会失败。
+#
+# 这个工作流每天向 plans 表发几次真实查询(不是只访问首页),
+# 用来维持活跃度,避免项目被暂停。
+#
+# 官方说明:https://supabase.com/docs/guides/platform/free-project-pausing
+#   「Typically a few user requests to the database each day over the
+#     previous week is enough to keep the project from being paused.」
+#   (只是降低概率,不是绝对保证;唯一 100% 的办法是升级到 Pro。)
+# ============================================================
+
+on:
+  schedule:
+    # UTC 时间,每天 3 次(北京时间 11:17 / 19:17 / 03:17)
+    - cron: '17 3,11,19 * * *'
+  workflow_dispatch: {} # 也可以在 Actions 页面手动点一次
+
+concurrency:
+  group: supabase-keepalive
+  cancel-in-progress: false
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 查询 plans 表(真实数据库请求)
+        env:
+          # anon key 是公开密钥(本来就会打包进前端),与 .env.txt 中的一致;
+          # 若想更干净,可改成 ${{ secrets.SUPABASE_ANON_KEY }} 并在仓库里配置 secret。
+          SUPABASE_URL: https://bbhpverfrekdlejigboe.supabase.co
+          SUPABASE_ANON_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJiaHB2ZXJmcmVrZGxlamlnYm9lIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODg1MTU2MTgsImV4cCI6MjEwNDA5MTYxOH0.b2N6ARR9Xc3qtAAhQxrcdJLqhH20uFZo-g3l2YDdC7M
+        run: |
+          set -euo pipefail
+          url="$SUPABASE_URL/rest/v1/plans?select=id&limit=1"
+          code=$(curl -sS -o /tmp/body.txt -w '%{http_code}' --max-time 30 "$url" \
+            -H "apikey: $SUPABASE_ANON_KEY" \
+            -H "Authorization: Bearer $SUPABASE_ANON_KEY")
+          echo "HTTP $code"
+          cat /tmp/body.txt || true
+          if [ "$code" != "200" ]; then
+            echo "::error::keep-alive 请求失败(HTTP $code):项目可能已被暂停或密钥失效"
+            exit 1
+          fi
+          echo "✅ 数据库活跃度已刷新"

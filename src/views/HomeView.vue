@@ -1,4 +1,4 @@
-﻿<script setup>
+<script setup>
 // ============================================================
 // 计划列表页(首页)
 //  - 计划卡片:名称/日期/成员/完成度进度条/柔和渐变
@@ -22,14 +22,16 @@ import ConfirmDialog from '@/components/ui/ConfirmDialog.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
+import BackendAlert from '@/components/ui/BackendAlert.vue'
 import Avatar from '@/components/ui/Avatar.vue'
 import ProgressBar from '@/components/ui/ProgressBar.vue'
 import CardSkeleton from '@/components/ui/CardSkeleton.vue'
 import { toast } from '@/composables/toast'
 import { isSupabase } from '@/api/supabase'
+import { backendHost } from '@/utils/backend'
 import { useBackup } from '@/composables/backup'
 
-useHead({ title: '我的计划 · 兔兔同行自驾旅行企划' })
+useHead({ title: '我的计划 · 兔兔同行旅行企划' })
 
 const plansStore = usePlansStore()
 const contentStore = useContentStore()
@@ -81,6 +83,21 @@ async function refreshAll() {
 }
 
 const loading = ref(false)
+
+/**
+ * 后端连不上时手动重试:先重拉计划列表,成功后再补当前看板计划的内容。
+ * 失败会再次落到 plansStore.loadError,横幅继续显示。
+ */
+async function retryBackend() {
+  await plansStore.reload()
+  if (plansStore.loadError) return
+  const p = plansStore.plans.find((x) => x.id === boardId.value) || plansStore.plans[0]
+  if (p) {
+    if (p.id !== boardId.value) boardId.value = p.id // 交给 watch 载入内容
+    else await contentStore.retryLoad(p)
+  }
+  await refreshProgress()
+}
 
 watch(
   () => plansStore.plans.length,
@@ -270,7 +287,7 @@ async function purgeOne(entry) {
 <template>
   <div class="min-h-dvh">
     <DesktopSidebar />
-    <MobileTopNav title="兔兔同行" subtitle="我的自驾计划" />
+    <MobileTopNav title="兔兔同行" subtitle="我的旅行计划" />
 
     <main class="min-h-dvh pb-24 lg:pl-[280px] lg:pb-12">
       <div class="wrap pt-2 sm:pt-4">
@@ -320,6 +337,18 @@ async function purgeOne(entry) {
             <input ref="importInput" type="file" accept="application/json,.json" class="hidden" @change="onImportFile" />
           </div>
         </section>
+
+        <!-- 后端连接失败:明确告知「不是数据丢了」并给出重试 -->
+        <BackendAlert
+          v-if="plansStore.loadError"
+          class="mb-6"
+          :title="plansStore.loadError.title"
+          :message="plansStore.loadError.message"
+          :detail="plansStore.loadError.detail"
+          :host="backendHost()"
+          :loading="plansStore.retrying"
+          @retry="retryBackend"
+        />
 
         <!-- ════════ 首页看板 ════════ -->
         <section v-if="board" class="card p-6 sm:p-7">
@@ -438,7 +467,23 @@ async function purgeOne(entry) {
         </section>
 
         <section v-else class="mt-8">
-          <EmptyState icon="fa-route" title="还没有任何旅行计划" desc="新建一份计划,把路线、食宿、待办、攻略、提醒和分账都收进同一条时间线">
+          <!-- 有错且无数据:不要把「连不上」说成「没有计划」 -->
+          <EmptyState
+            v-if="plansStore.loadError"
+            icon="fa-cloud-bolt"
+            title="暂时读不到你的计划"
+            :desc="`${plansStore.loadError.title}。计划数据通常还在后端,恢复连接后点重试即可,不需要重建。`"
+          >
+            <button class="btn btn-soft" :disabled="plansStore.retrying" @click="retryBackend">
+              <i
+                :class="plansStore.retrying ? 'fa-solid fa-circle-notch' : 'fa-solid fa-rotate-right'"
+                :style="plansStore.retrying ? 'animation: spin .8s linear infinite' : ''"
+                aria-hidden="true"
+              ></i>
+              {{ plansStore.retrying ? '正在重试…' : '重试' }}
+            </button>
+          </EmptyState>
+          <EmptyState v-else icon="fa-route" title="还没有任何旅行计划" desc="新建一份计划,把路线、食宿、待办、攻略、提醒和分账都收进同一条时间线">
             <button class="btn btn-primary" @click="openCreate">
               <i class="fa-solid fa-plus" aria-hidden="true"></i>创建第一份计划
             </button>

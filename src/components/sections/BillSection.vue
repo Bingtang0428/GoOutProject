@@ -1,4 +1,4 @@
-﻿<script setup>
+<script setup>
 // ============================================================
 // 分账(与 食宿/行程 联动)
 //  - 每笔记录「谁付的钱 + 涉及分摊的人」,按人聚合收支
@@ -20,6 +20,7 @@ import VehiclePanel from './VehiclePanel.vue'
 import InfoHint from '@/components/ui/InfoHint.vue'
 import { money } from '@/utils/money'
 import { memberOf } from '@/utils/misc'
+import { isDrivePlan } from '@/utils/transport'
 import { toast } from '@/composables/toast'
 import { fmtDay, todayISO, eachDayISO } from '@/utils/date'
 
@@ -40,6 +41,32 @@ async function toggleSettle() {
 
 const linkOpen = ref(false) // 「从行程记账」下拉
 const mode = ref('ledger') // ledger 记账 | budget 预算看板 | vehicle 车辆里程
+
+/**
+ * 子视图:车辆里程只在「自驾计划」或已存在车辆/加油数据时出现。
+ * 非自驾计划把油费/里程留给「交通规划」里的路段票务,不再出现空的车模块。
+ */
+const hasVehicleData = computed(
+  () => store.rowsOf(props.plan.id, 'vehicle').length > 0 || store.rowsOf(props.plan.id, 'fuel').length > 0
+)
+const tabs = computed(() => {
+  const list = [
+    { key: 'ledger', icon: 'fa-scale-balanced', label: '记账' },
+    { key: 'budget', icon: 'fa-wallet', label: '预算看板' }
+  ]
+  if (isDrivePlan(props.plan) || hasVehicleData.value) {
+    list.push({ key: 'vehicle', icon: 'fa-car-side', label: '车辆里程' })
+  }
+  return list
+})
+
+// 计划改成非自驾后,若正停在车辆页则退回记账
+watch(
+  () => tabs.value.map((t) => t.key).join(','),
+  () => {
+    if (!tabs.value.some((t) => t.key === mode.value)) mode.value = 'ledger'
+  }
+)
 
 const bills = computed(() => store.rowsOf(props.plan.id, 'bills').slice().sort((a, b) => (b.created_at || '').localeCompare(a.created_at || '')))
 
@@ -380,14 +407,10 @@ function linkChip(b) {
       本行程分账已结算归档,账单已锁定;如需继续记账请点右上角「解锁」。
     </div>
 
-    <!-- 子视图切换:记账 / 预算看板 / 车辆里程 -->
+    <!-- 子视图切换:记账 / 预算看板 / 车辆里程(仅自驾计划) -->
     <nav class="card mb-6 flex w-fit gap-1 !rounded-pill !p-1">
       <button
-        v-for="t in [
-          { key: 'ledger', icon: 'fa-scale-balanced', label: '记账' },
-          { key: 'budget', icon: 'fa-wallet', label: '预算看板' },
-          { key: 'vehicle', icon: 'fa-car-side', label: '车辆里程' }
-        ]"
+        v-for="t in tabs"
         :key="t.key"
         class="flex items-center gap-1.5 rounded-full px-4 py-1.5 text-[13px] font-semibold transition-all duration-250 ease-out active:scale-95"
         :class="mode === t.key ? 'bg-primary text-white shadow-md' : 'text-muted hover:text-primary'"

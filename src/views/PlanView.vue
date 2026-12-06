@@ -1,4 +1,4 @@
-﻿<script setup>
+<script setup>
 // ============================================================
 // 计划详情页
 // - 桌面(≥768):左侧全局侧边栏常驻,主区顶部展示计划标题/日期,
@@ -26,6 +26,7 @@ import Avatar from '@/components/ui/Avatar.vue'
 import BaseTag from '@/components/ui/BaseTag.vue'
 import AvatarStack from '@/components/ui/AvatarStack.vue'
 import InfoHint from '@/components/ui/InfoHint.vue'
+import BackendAlert from '@/components/ui/BackendAlert.vue'
 import RouteSection from '@/components/sections/RouteSection.vue'
 import TodaySection from '@/components/sections/TodaySection.vue'
 import DriveSection from '@/components/sections/DriveSection.vue'
@@ -35,6 +36,8 @@ import GuideSection from '@/components/sections/GuideSection.vue'
 import ReminderSection from '@/components/sections/ReminderSection.vue'
 import BillSection from '@/components/sections/BillSection.vue'
 import { supabase, isSupabase } from '@/api/supabase'
+import { backendHost } from '@/utils/backend'
+import { transportSectionIcon, transportSectionTitle, isDrivePlan } from '@/utils/transport'
 import TransitsSection from '@/components/sections/TransitsSection.vue'
 import PlanPermModal from '@/components/plan/PlanPermModal.vue'
 import ExportSheet from '@/components/plan/ExportSheet.vue'
@@ -65,17 +68,26 @@ useHead({
 })
 
 // —— 区块:以 URL query.sec 作为唯一状态,方便底部 Tab/桌面胶囊互相同步
-const SECTIONS = [
+// 「自驾规划」在非自驾计划里泛化为「交通规划」(标题/图标随计划出行方式变)
+const SECTIONS = computed(() => [
   { key: 'today', icon: 'fa-sun', label: '今日视图' },
   { key: 'route', icon: 'fa-route', label: '路线规划' },
-  { key: 'drive', icon: 'fa-car-side', label: '自驾规划' },
+  { key: 'drive', icon: transportSectionIcon(plan.value), label: transportSectionTitle(plan.value) },
   { key: 'stay', icon: 'fa-bed', label: '食宿安排' },
   { key: 'todo', icon: 'fa-list-check', label: '待办清单' },
   { key: 'guide', icon: 'fa-bookmark', label: '收藏攻略' },
   { key: 'reminder', icon: 'fa-bell', label: '提醒事项' },
   { key: 'bill', icon: 'fa-scale-balanced', label: '分账&车辆' },
   { key: 'transit', icon: 'fa-plane-departure', label: '大交通' }
-]
+])
+
+/** 移动端底栏:标签更短,交通模块按计划出行方式显示 自驾/交通 */
+const mobileTabs = computed(() => {
+  const short = isDrivePlan(plan.value) ? '自驾' : '交通'
+  return SECTIONS.value.map((s) =>
+    s.key === 'drive' ? { ...s, label: short } : { ...s, label: s.label.replace(/&车辆$/, '') }
+  )
+})
 
 // ★ 权限:当前用户在该计划中的角色与写权限
 const myRole = computed(() => plansStore.myRole(plan.value))
@@ -94,7 +106,7 @@ const roleChip = computed(() => {
 
 const activeSec = computed(() => {
   const q = route.query.sec
-  if (SECTIONS.some((s) => s.key === q)) return q
+  if (SECTIONS.value.some((s) => s.key === q)) return q
   // 行程进行中默认落在「今日视图」,其余默认路线
   const p = plan.value
   if (p && p.start_date <= todayISO() && p.end_date >= todayISO()) return 'today'
@@ -140,6 +152,8 @@ async function checkLogsUnread() {
 async function loadPlan() {
   await plansStore.init() // 保证计划列表已就绪(深度链接直达时也安全)
   if (!plan.value) {
+    // 列表都没拿到:别急着跳走,页面会显示「连不上后端」卡片,便于原地重试
+    if (plansStore.loadError) return
     router.replace('/')
     return
   }
@@ -316,6 +330,25 @@ function backHome() {
   router.replace('/')
 }
 
+/* ---------------- 后端连接失败:提示 + 重试 ---------------- */
+const planError = computed(() => contentStore.loadErrorOf(plan.value?.id))
+const retryingContent = computed(() => Boolean(plan.value?.id && contentStore.retrying[plan.value.id]))
+
+/** 计划内重试:清掉当前计划的缓存重新拉取 */
+async function retryContent() {
+  const p = plan.value
+  if (!p) return
+  await contentStore.retryLoad(p)
+  if (!contentStore.loadErrorOf(p.id)) await loadPlan()
+}
+
+/** 连计划列表都拿不到时的整页重试 */
+async function retryAll() {
+  await plansStore.reload()
+  if (plansStore.loadError) return
+  if (plan.value) await loadPlan()
+}
+
 // 切页时释放订阅
 onBeforeUnmount(() => {
   if (prevPlanId) contentStore.detachRemote(prevPlanId)
@@ -351,6 +384,17 @@ onBeforeUnmount(() => {
         >
           <i class="fa-solid fa-chevron-left text-[10px]" aria-hidden="true"></i>我的计划
         </button>
+        <!-- 后端连接失败:明确提示,并提供原地重试 -->
+        <BackendAlert
+          v-if="planError"
+          class="mb-5"
+          :title="planError.title"
+          :message="planError.message"
+          :detail="planError.detail"
+          :host="backendHost()"
+          :loading="retryingContent"
+          @retry="retryContent"
+        />
         <!-- 计划头部 Hero:标题 / 日期 / 成员 -->
         <section class="card visual relative overflow-hidden p-5 sm:p-8" :style="gradStyle">
           <span class="pointer-events-none absolute -right-10 -top-14 h-48 w-48 rounded-full bg-white/30 blur-2xl" style="mix-blend-mode: overlay"></span>
@@ -466,7 +510,7 @@ onBeforeUnmount(() => {
     </main>
 
     <!-- 移动端底部 Tab -->
-    <MobileTabBar :active="activeSec" @change="goSec" />
+    <MobileTabBar :active="activeSec" :tabs="mobileTabs" @change="goSec" />
 
     <!-- 撤销浮层(全局可见,仅本页删除操作触发) -->
     <Transition name="fade-up">
@@ -600,5 +644,27 @@ onBeforeUnmount(() => {
       confirm-text="删除计划"
       @confirm="doDelete"
     />
+  </div>
+
+  <!-- 连计划列表都没取到时的整页错误态(不再静默跳回首页) -->
+  <div v-else class="flex min-h-dvh items-center justify-center p-6">
+    <div class="w-full max-w-xl">
+      <BackendAlert
+        v-if="plansStore.loadError"
+        :title="plansStore.loadError.title"
+        :message="`${plansStore.loadError.message} 这份计划暂时打不开,但数据通常还在后端。`"
+        :detail="plansStore.loadError.detail"
+        :host="backendHost()"
+        :loading="plansStore.retrying"
+        @retry="retryAll"
+      />
+      <div v-else class="card px-8 py-12 text-center">
+        <p class="title-2 mb-2">找不到这份计划</p>
+        <p class="muted mb-6">它可能已被删除,或你打开的链接有误。</p>
+        <button class="btn btn-primary" @click="backHome">
+          <i class="fa-solid fa-house" aria-hidden="true"></i>回到首页
+        </button>
+      </div>
+    </div>
   </div>
 </template>
