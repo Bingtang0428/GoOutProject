@@ -26,6 +26,7 @@ import {
   transportSectionIcon
 } from '@/utils/transport'
 import { toast } from '@/composables/toast'
+import { planScope, isInChina } from '@/utils/region'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import GeoPlacePicker from '@/components/ui/GeoPlacePicker.vue'
@@ -65,6 +66,8 @@ const planMode = computed(() => planTravelMode(props.plan))
 const sectionTitle = computed(() => transportSectionTitle(props.plan))
 const sectionIcon = computed(() => transportSectionIcon(props.plan))
 const isDrive = computed(() => planMode.value === 'drive')
+/** 检索范围:海外计划走 OSM,避免日本地名被匹配到国内同名地点 */
+const scope = computed(() => planScope(props.plan))
 
 /** 全部交通日(按日期升序;PlanView 已为每一天补齐占位行) */
 const days = computed(() =>
@@ -468,6 +471,13 @@ function openPreview(day, leg) {
   nextTick(initPreviewMap)
 }
 
+/** 根据该段坐标选择初始瓦片:境外直接用 CARTO(高德瓦片无境外图) */
+function startTileIdx(leg) {
+  const pts = [leg?.from, leg?.to].filter((p) => p && Number.isFinite(p.lat) && Number.isFinite(p.lng))
+  if (pts.some((p) => !isInChina(p.lat, p.lng))) return 2
+  return 0
+}
+
 async function initPreviewMap() {
   if (!preview.value || !prevMapEl.value) return
   const L = await import('leaflet')
@@ -483,7 +493,7 @@ async function initPreviewMap() {
   }
   const center = pts.length ? pts[Math.floor(pts.length / 2)] : [30.9, 118.6]
   prevMap = L.map(prevMapEl.value, { zoomControl: true, attributionControl: true })
-  prevTileIdx = 0
+  prevTileIdx = startTileIdx(leg)
   addPrevTiles(L)
   prevRoute = L.layerGroup().addTo(prevMap)
   if (pts.length) {
@@ -769,7 +779,7 @@ function firstFreeDay() {
                 <a
                   v-if="hasCoord(leg.to)"
                   class="btn btn-ghost btn-sm !px-2.5"
-                  :href="navUrl(leg.to.name, leg.to)"
+                  :href="navUrl(leg.to.name, leg.to, scope)"
                   target="_blank"
                   rel="noopener"
                   title="打开导航"
@@ -884,7 +894,7 @@ function firstFreeDay() {
                 <i class="fa-solid fa-hotel mr-1" aria-hidden="true"></i>从食宿选
               </button>
             </label>
-            <GeoPlacePicker v-model="form.from" :hint="plan.start_city" placeholder="如:合肥(建议用上一天到达地)" @update:modelValue="onPointChange" />
+            <GeoPlacePicker v-model="form.from" :hint="plan.start_city" :scope="scope" placeholder="如:合肥(建议用上一天到达地)" @update:modelValue="onPointChange" />
             <div v-if="stayPickFor === 'from'" class="card mt-1 max-h-40 overflow-y-auto p-1.5">
               <button
                 v-for="s in stayOptions"
@@ -911,7 +921,7 @@ function firstFreeDay() {
                 <i class="fa-solid fa-hotel mr-1" aria-hidden="true"></i>从食宿选
               </button>
             </label>
-            <GeoPlacePicker v-model="form.to" :hint="plan.start_city" placeholder="选点或粘贴高德分享链接" @update:modelValue="onPointChange" />
+            <GeoPlacePicker v-model="form.to" :hint="plan.start_city" :scope="scope" placeholder="选点或粘贴高德分享链接" @update:modelValue="onPointChange" />
             <div v-if="stayPickFor === 'to'" class="card mt-1 max-h-40 overflow-y-auto p-1.5">
               <button
                 v-for="s in stayOptions"

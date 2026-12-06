@@ -2,6 +2,7 @@
 // ============================================================
 // 精确选点器:输入名称 → 候选列表(含区县/城市/坐标) → 确认选择
 // 选定后携带 lat/lng,杜绝"自动猜坐标猜错";也支持清除后手动输入
+// scope: 'cn' 国内(高德) / 'global' 海外(OSM),默认跟随计划区域,用户可手动切换
 // modelValue: { name, lat, lng } | null
 // ============================================================
 import { ref, computed, watch } from 'vue'
@@ -10,7 +11,8 @@ import { searchPlaces, gcj2wgs } from '@/api/geocode'
 const props = defineProps({
   modelValue: { type: Object, default: null },
   hint: { type: String, default: '' }, // 集合城市,消歧用
-  placeholder: { type: String, default: '输入地点/地址名称' }
+  placeholder: { type: String, default: '输入地点/地址名称' },
+  scope: { type: String, default: 'cn' } // 'cn' | 'global'
 })
 const emit = defineEmits(['update:modelValue'])
 
@@ -19,8 +21,23 @@ const results = ref([])
 const open = ref(false)
 const searching = ref(false)
 const shareState = ref('') // '', 'loading', 'ok:<名>', 'err:<原因>'
+const searchScope = ref(props.scope === 'global' ? 'global' : 'cn')
 let timer = null
 let shareTimer = null
+
+watch(
+  () => props.scope,
+  (v) => {
+    searchScope.value = v === 'global' ? 'global' : 'cn'
+  }
+)
+
+function setScope(s) {
+  if (searchScope.value === s) return
+  searchScope.value = s
+  results.value = []
+  if (q.value.trim().length >= 2) onInput()
+}
 
 function isAmapShare(text) {
   return /https?:\/\/[a-z0-9.-]*(surl\.amap|uri\.amap|www\.amap|map\.amap)[^ ]*/i.test(text)
@@ -76,7 +93,7 @@ function onInput() {
   }
   searching.value = true
   timer = setTimeout(async () => {
-    results.value = await searchPlaces(kw, props.hint)
+    results.value = await searchPlaces(kw, searchScope.value === 'global' ? '' : props.hint, searchScope.value)
     searching.value = false
   }, 350)
 }
@@ -189,7 +206,10 @@ function onEnter() {
         >
           <i class="fa-solid fa-location-dot mt-0.5 text-[11px] text-primary" aria-hidden="true"></i>
           <span class="min-w-0 flex-1">
-            <span class="block truncate text-[13px] font-semibold text-ink">{{ c.name }}</span>
+            <span class="block truncate text-[13px] font-semibold text-ink">
+              {{ c.name }}
+              <span v-if="c.source === 'osm' && c.country" class="chip chip-plain ml-1 !px-1.5 !py-0 !text-[9.5px]">{{ c.country }}</span>
+            </span>
             <span class="muted block truncate text-[11.5px]">{{ c.label }}</span>
           </span>
         </button>
@@ -200,5 +220,26 @@ function onEnter() {
       <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
       <span>直接粘贴 <b class="font-semibold text-primary">高德分享链接</b>(surl/uri)可自动定位,或从候选列表点选更准;也可以<a :href="amapFixUrl" target="_blank" rel="noopener" class="font-semibold text-primary hover:underline">在高德确认后回来填</a></span>
     </p>
+
+    <!-- 检索范围:国内走图商库最准,海外必须走 OSM,否则会把日本地名匹配到国内同名地点 -->
+    <div class="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+      <span class="text-muted">搜索范围</span>
+      <button
+        type="button"
+        class="chip !px-2 !py-0 !text-[10.5px] transition-all active:scale-95"
+        :class="searchScope === 'cn' ? 'chip-brand' : 'chip-plain opacity-70'"
+        @click="setScope('cn')"
+      >
+        <i class="fa-solid fa-location-dot mr-1" aria-hidden="true"></i>国内 · 高德
+      </button>
+      <button
+        type="button"
+        class="chip !px-2 !py-0 !text-[10.5px] transition-all active:scale-95"
+        :class="searchScope === 'global' ? 'chip-brand' : 'chip-plain opacity-70'"
+        @click="setScope('global')"
+      >
+        <i class="fa-solid fa-earth-asia mr-1" aria-hidden="true"></i>海外 · OSM
+      </button>
+    </div>
   </div>
 </template>

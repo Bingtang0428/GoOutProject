@@ -7,7 +7,8 @@
 //  - 「建议」:每个目的地可提出建议,流转 open → accepted → done 闭环
 // Props: plan / canEdit(参与者及以上才有写权限,围观者只读)
 // ============================================================
-import { ref, reactive, computed, watch, onBeforeUnmount, nextTick } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { useRoute } from 'vue-router'
 import { useContentStore } from '@/stores/content'
 import { useAuthStore } from '@/stores/auth'
 import { usePresenceStore } from '@/stores/presence'
@@ -17,6 +18,7 @@ import { geocodePlace, navUrl, wgs2gcj, gcj2wgs } from '@/api/geocode'
 import { fetchDailyWeather, wxMeta, wxTempText } from '@/api/weather'
 import { drivingLeg, transitMinutes, fmtMinute, fmtRoadsText, transitLeg, walkingLeg, walkEstimate, distKm } from '@/api/route'
 import { legMinutes, legModeMeta, defaultLegMode, isRoadMode, LEG_MODES } from '@/utils/transport'
+import { planScope, anyOutsideChina } from '@/utils/region'
 import { isSupabase } from '@/api/supabase'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
@@ -43,7 +45,9 @@ const days = computed(() => {
 const totalDest = computed(() => days.value.reduce((n, d) => n + (d.destinations?.length || 0), 0))
 
 /* ---------------- 列表与地图切换 ---------------- */
-const view = ref('list')
+// 支持深链直达地图:/plan/:id?view=map(与 sec=route 搭配)
+const route = useRoute()
+const view = ref(route.query.view === 'map' ? 'map' : 'list')
 const mapEl = ref(null)
 let map = null
 let routeLayer = null
@@ -80,9 +84,23 @@ const TILE_PROVIDERS = [
   }
 ]
 const mapStatus = ref('') // 底图/加载状态提示
+const scope = computed(() => planScope(props.plan)) // cn | global(决定检索与底图默认值)
+const basemapPref = ref('auto') // auto | amap | osm
+const activeBasemap = ref('amap')
 let tileFailTimer = null
 let mapInAmap = true // 当前底图是否为高德(GCJ 投影):决定绘制前坐标转换
 let tileIdx = 0
+let leaflet = null
+
+/** 按偏好/坐标选择底图源:海外或存在国界外坐标 → CARTO(OSM) */
+function providerIndexFor(pref) {
+  if (pref === 'amap') return 0
+  if (pref === 'osm') return 2
+  if (scope.value === 'global') return 2
+  const pts = visItems().map((it) => effCoord(it.dest)).filter(Boolean)
+  if (pts.length && anyOutsideChina(pts)) return 2
+  return 0
+}
 
 function switchTile(L, failMsg = true) {
   if (!map || !L) return
@@ -92,10 +110,18 @@ function switchTile(L, failMsg = true) {
     return
   }
   tileIdx++
+  const prevAmap = mapInAmap
   mapInAmap = /autonavi/i.test(next.url)
+  activeBasemap.value = mapInAmap ? 'amap' : 'osm'
   const opts = { maxZoom: 19, attribution: next.attribution }
   if (next.subdomains) opts.subdomains = next.subdomains
   const layer = L.tileLayer(next.url, opts).addTo(map)
+  // ★ 投影变了(高德 GCJ ↔ OSM WGS),已画的折线要按新坐标系重绘
+  if (prevAmap !== mapInAmap && routeLayer) {
+    setTimeout(() => {
+      if (map) drawSegments()
+    }, 120)
+  }
   let failedOnce = false
   layer.on('tileerror', () => {
     if (failedOnce) return
@@ -111,15 +137,31 @@ function switchTile(L, failMsg = true) {
   }, 9000)
 }
 
+/** 手动切换底图:自动(按坐标判断)/ 高德 / 国际(OSM) */
+function setBasemap(v) {
+  if (basemapPref.value === v && map) return
+  basemapPref.value = v
+  if (!map || !leaflet) return
+  map.eachLayer((layer) => {
+    if (layer instanceof leaflet.TileLayer) map.removeLayer(layer)
+  })
+  clearTimeout(tileFailTimer)
+  tileIdx = providerIndexFor(v)
+  switchTile(leaflet, false)
+}
+
 async function enterMap() {
   view.value = 'map'
   await nextTick()
   if (!mapEl.value || map) return
   const L = await getL()
+  leaflet = L
   mapStatus.value = '地图加载中…'
   map = L.map(mapEl.value, { zoomControl: true, attributionControl: true }).setView([30.9, 118.6], 8)
-  tileIdx = 0 // 每次打开地图都从高德中文开始
-  mapInAmap = true
+  // ★ 底图按计划区域/坐标自动选择:海外直接用 OSM 系,避免高德海外空白瓦片
+  tileIdx = providerIndexFor(basemapPref.value)
+  mapInAmap = /autonavi/i.test(TILE_PROVIDERS[tileIdx].url)
+  activeBasemap.value = mapInAmap ? 'amap' : 'osm'
   switchTile(L, false)
   routeLayer = L.layerGroup().addTo(map)
   await paintRoute()
@@ -172,7 +214,7 @@ function effCoord(dest) {
 async function coordOf(it) {
   const have = effCoord(it.dest)
   if (have) return have
-  const c = await geocodePlace(it.dest.place, { hint: props.plan.start_city })
+  const c = await geocodePlace(it.dest.place, { hint: props.plan.start_city, scope: scope.value })
   persistCoord(it, c)
   return c
 }
@@ -506,7 +548,7 @@ async function paintRoute() {
 
   // 逐条补全缺失坐标(Sequential,失败跳过)
   for (const it of lack) {
-    const c = await geocodePlace(it.dest.place, { hint: props.plan.start_city })
+    const c = await geocodePlace(it.dest.place, { hint: props.plan.start_city, scope: scope.value })
     if (c && map) {
       persistCoord(it, c)
       geoMissing.value--
@@ -698,7 +740,7 @@ function addMarker(L, { di, day, dest }) {
        <div class="rt-pop-title">D${dayIndex(props.plan.start_date, day.date)} · ${escapeHtml(dest.place)}</div>
        <div class="rt-pop-sub">${escapeHtml(fmtDay(day.date))}${dest.time ? ' · ' + escapeHtml(dest.time) : ''}</div>
        ${dest.note ? `<div class="rt-pop-note">${escapeHtml(dest.note)}</div>` : ''}
-       <a class="rt-pop-link" target="_blank" rel="noopener" href="${escapeHtml(navUrl(dest.place, dest._wgs || dest))}">打开导航 ↗</a>
+       <a class="rt-pop-link" target="_blank" rel="noopener" href="${escapeHtml(navUrl(dest.place, dest._wgs || dest, scope.value))}">打开导航 ↗</a>
      </div>`
   )
   L.marker([dest.lat, dest.lng], {
@@ -747,6 +789,11 @@ onBeforeUnmount(() => {
   clearTimeout(autoTimer)
   clearTimeout(noteTimer)
   for (const k of Object.keys(titleTimers)) clearTimeout(titleTimers[k])
+})
+
+// 深链 ?view=map:挂载后直接进入地图(等布局稳定再初始化 Leaflet)
+onMounted(() => {
+  if (view.value === 'map') nextTick(() => enterMap())
 })
 
 /* ---------------- 添加 / 校正 目的地 ---------------- */
@@ -988,7 +1035,7 @@ async function ensureWeather(dateISO, force = false) {
   if (day && !spot) {
     const first = day.destinations?.[0]
     if (first) {
-      const c = await geocodePlace(first.place, { hint: props.plan.start_city })
+      const c = await geocodePlace(first.place, { hint: props.plan.start_city, scope: scope.value })
       if (c && props.canEdit) {
         await store.updateDestinationFields(props.plan.id, dateISO, first.id, { lat: c.lat, lng: c.lng })
         spot = { ...first, ...c }
@@ -1143,7 +1190,28 @@ watch(
                 @click="setMapStyle('roads')"
               >按路网</button>
             </span>
-            <InfoHint align="right" text="按天:每天一种颜色;按路网:按 高速/国道/省道 等类型分段着色。" />
+            <!-- 底图:自动(按坐标)/ 高德 / 国际 OSM -->
+            <span class="card flex gap-0.5 !rounded-pill !p-0.5" title="海外行程请用「国际」;高德瓦片不含境外图">
+              <button
+                class="rounded-full px-2.5 py-1 text-[11px] font-semibold transition-all duration-200 active:scale-95"
+                :class="basemapPref === 'auto' ? 'bg-primary text-white' : 'text-muted hover:text-primary'"
+                @click="setBasemap('auto')"
+              >自动</button>
+              <button
+                class="rounded-full px-2.5 py-1 text-[11px] font-semibold transition-all duration-200 active:scale-95"
+                :class="basemapPref === 'amap' ? 'bg-primary text-white' : 'text-muted hover:text-primary'"
+                @click="setBasemap('amap')"
+              >高德</button>
+              <button
+                class="rounded-full px-2.5 py-1 text-[11px] font-semibold transition-all duration-200 active:scale-95"
+                :class="basemapPref === 'osm' ? 'bg-primary text-white' : 'text-muted hover:text-primary'"
+                @click="setBasemap('osm')"
+              >国际</button>
+            </span>
+            <InfoHint
+              align="right"
+              text="按天:每天一种颜色;按路网:按 高速/国道/省道 等类型分段着色。底图「自动」会根据坐标是否在境内选择,海外行程请用「国际」。"
+            />
           </div>
         </div>
         <!-- 高度自适应:小屏按视口比例,避免半屏被地图占掉 -->
@@ -1175,7 +1243,7 @@ watch(
         </div>
       </div>
       <p class="muted mt-3 text-center text-[12px]">
-        路段按真实路网绘制(云端经高德驾车规划,本地演示为直线兜底);底图高德/OSM 多源自动切换
+        路段按真实路网绘制(云端经高德驾车规划,本地演示为直线兜底);当前底图:{{ activeBasemap === 'amap' ? '高德(国内)' : 'OSM / CARTO(国际)' }}
       </p>
     </div>
 
@@ -1473,7 +1541,7 @@ watch(
                       <i class="fa-regular fa-message text-[11px]" aria-hidden="true"></i>
                       建议{{ commentsOf(plan.id, day.date, d.id).length ? ` ${commentsOf(plan.id, day.date, d.id).length}` : '' }}
                     </button>
-                    <a class="btn btn-ghost btn-sm !px-2.5" :href="navUrl(d.place, d)" target="_blank" rel="noopener" title="打开导航">
+                    <a class="btn btn-ghost btn-sm !px-2.5" :href="navUrl(d.place, d, scope)" target="_blank" rel="noopener" title="打开导航">
                       <i class="fa-solid fa-location-arrow text-[11px]" aria-hidden="true"></i>导航
                     </a>
                     <button v-if="canEdit" class="icon-btn icon-btn-danger" :title="`移除 ${d.place}`" @click="onRemoveDest(day, d)">
@@ -1627,7 +1695,7 @@ watch(
         </div>
         <div>
           <label class="flabel">地点名称 * 请在候选中确认精确定位</label>
-          <GeoPlacePicker v-model="destForm.geo" :hint="plan.start_city" placeholder="输入并选择准确地点,如:屯溪老街停车场" />
+          <GeoPlacePicker v-model="destForm.geo" :hint="plan.start_city" :scope="scope" placeholder="输入并选择准确地点,如:屯溪老街停车场" />
         </div>
         <div class="grid grid-cols-2 gap-4">
           <div>

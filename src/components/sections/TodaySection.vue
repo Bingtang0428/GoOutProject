@@ -10,6 +10,7 @@ import { useContentStore } from '@/stores/content'
 import { useAuthStore } from '@/stores/auth'
 import { fmtDay, todayISO } from '@/utils/date'
 import { navUrl } from '@/api/geocode'
+import { planScope } from '@/utils/region'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseTag from '@/components/ui/BaseTag.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
@@ -93,7 +94,7 @@ function daysOf(s) {
 }
 
 function navTo(x) {
-  return navUrl(x.place, x)
+  return navUrl(x.place, x, planScope(props.plan))
 }
 
 /* 出行模式全屏 */

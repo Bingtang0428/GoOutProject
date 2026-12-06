@@ -1,4 +1,4 @@
-﻿<script setup>
+<script setup>
 // ============================================================
 // 食宿安排:卡片展示 餐厅/酒店 名称、地址、电话与标签
 // 桌面端两列网格;支持预订状态开关与标签快速编辑
@@ -17,12 +17,14 @@ import EmptyState from '@/components/ui/EmptyState.vue'
 import InfoHint from '@/components/ui/InfoHint.vue'
 import { toast } from '@/composables/toast'
 import { parseShareText, memberOf } from '@/utils/misc'
+import { planScope } from '@/utils/region'
 
 const props = defineProps({
   plan: { type: Object, required: true },
   canEdit: { type: Boolean, default: true }
 })
 const store = useContentStore()
+const scope = computed(() => planScope(props.plan))
 const auth = useAuthStore()
 const presence = usePresenceStore()
 
@@ -513,7 +515,7 @@ function tagTone(tag) {
         </div>
         <div>
           <label class="flabel">地址 / 位置(选择候选可精确定位,用于一键导航)</label>
-          <GeoPlacePicker v-model="form.geo" :hint="plan.start_city" placeholder="输入地址并选择准确位置,如:屯溪区延安路 8 号" />
+          <GeoPlacePicker v-model="form.geo" :hint="plan.start_city" :scope="scope" placeholder="输入地址并选择准确位置,如:屯溪区延安路 8 号" />
         </div>
         <div>
           <label class="flabel">预订电话</label>
