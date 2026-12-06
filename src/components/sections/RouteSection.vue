@@ -17,7 +17,7 @@ import { uid, PASTEL_GRADS, memberOf } from '@/utils/misc'
 import { geocodePlace, navUrl, wgs2gcj, gcj2wgs } from '@/api/geocode'
 import { fetchDailyWeather, wxMeta, wxTempText } from '@/api/weather'
 import { drivingLeg, transitMinutes, fmtMinute, fmtRoadsText, transitLeg, walkingLeg, walkEstimate, distKm } from '@/api/route'
-import { legMinutes, legModeMeta, defaultLegMode, isRoadMode, LEG_MODES } from '@/utils/transport'
+import { legMinutes, legModeMeta, defaultLegMode, isRoadMode, isIntercity, LEG_MODES } from '@/utils/transport'
 import { planScope, anyOutsideChina } from '@/utils/region'
 import { isSupabase } from '@/api/supabase'
 import BaseModal from '@/components/ui/BaseModal.vue'
@@ -824,7 +824,7 @@ function onDeleteDay(day) {
   store.deleteDayRow(props.plan.id, day.id)
 }
 const destEdit = ref(null) // {day, dest} | null(null=新增)
-const destForm = reactive({ date: '', geo: null, time: '', note: '', minutes: '', mode: 'car' })
+const destForm = reactive({ date: '', geo: null, time: '', note: '', minutes: '', mode: 'car', refNo: '', price: '' })
 
 function openAdd(date) {
   destEdit.value = null
@@ -834,6 +834,8 @@ function openAdd(date) {
   destForm.note = ''
   destForm.minutes = ''
   destForm.mode = defaultLegMode(props.plan)
+  destForm.refNo = ''
+  destForm.price = ''
   showAdd.value = true
 }
 
@@ -849,6 +851,8 @@ function openDestEdit(day, dest) {
   destForm.note = dest.note || ''
   destForm.minutes = legMinutes(dest) || ''
   destForm.mode = dest.mode || 'car'
+  destForm.refNo = dest.ref_no || ''
+  destForm.price = dest.price ? String(dest.price) : ''
   showAdd.value = true
 }
 
@@ -874,6 +878,9 @@ async function saveDest() {
       walk_min: null,
       leg_min: null,
       [minKey]: destForm.minutes ? Number(destForm.minutes) : null,
+      // 城际交通票务(高铁/飞机/大巴):路线段上也记一份,便于排期时看到
+      ref_no: isIntercity(destForm.mode) ? destForm.refNo.trim() : '',
+      price: isIntercity(destForm.mode) && destForm.price !== '' ? Number(destForm.price) : null,
       lat: destForm.geo.lat ?? null,
       lng: destForm.geo.lng ?? null
     }
@@ -1309,7 +1316,7 @@ watch(
                 </template>
                 <template v-else-if="wx[day.date] === 'range'">
                   <i class="fa-solid fa-calendar-xmark text-muted" aria-hidden="true"></i>
-                  <span class="muted !text-[11px]">出发过早 · 临近再看</span>
+                  <span class="muted !text-[11px]">出发前 16 天出预报</span>
                 </template>
                 <template v-else>
                   <i class="fa-solid fa-cloud" aria-hidden="true"></i>
@@ -1457,6 +1464,15 @@ watch(
                         {{ modeMetaOf(d).label }}约 {{ fmtMinute(minOfDest(d)) }}
                       </span>
                       <span v-if="d.distance_km">{{ d.distance_km }} km</span>
+                    </p>
+                    <!-- 城际票务:车次/航班号 + 票价(所有角色可见) -->
+                    <p v-if="d.ref_no || d.price" class="mt-1 flex flex-wrap items-center gap-1.5">
+                      <span v-if="d.ref_no" class="chip chip-plain !px-2 !py-0 !text-[10.5px]">
+                        <i class="fa-solid fa-hashtag mr-1 text-primary/60" aria-hidden="true"></i>{{ d.ref_no }}
+                      </span>
+                      <span v-if="d.price" class="chip chip-plain !px-2 !py-0 !text-[10.5px]">
+                        <i class="fa-solid fa-ticket mr-1 text-primary/60" aria-hidden="true"></i>¥{{ d.price }}
+                      </span>
                     </p>
                     <!-- 换手 / 司机安排(仅驾车段;公交/步行/城际无司机) -->
                     <div v-if="di > 0 && isRoadMode(d.mode || 'car')" class="mt-1.5 flex flex-wrap items-center gap-1.5">
@@ -1734,6 +1750,17 @@ watch(
           <div class="flex items-end pb-1 text-[12px] leading-5 text-muted">
             <i :class="`fa-solid ${legModeMeta(destForm.mode).icon} mr-1.5 mt-0.5 text-amber`" aria-hidden="true"></i>
             {{ legModeMeta(destForm.mode).label }}从上一个地点到这里的时间;留空则稍后自动计算
+          </div>
+        </div>
+        <!-- 城际交通票务:车次/航班号 + 票价 -->
+        <div v-if="isIntercity(destForm.mode)" class="grid grid-cols-2 gap-4">
+          <div>
+            <label class="flabel">车次 / 航班号(可选)</label>
+            <input v-model="destForm.refNo" class="field" placeholder="G7123 / MU5103" maxlength="20" />
+          </div>
+          <div>
+            <label class="flabel">票价(可选)</label>
+            <input v-model.number="destForm.price" type="number" min="0" class="field" placeholder="例如 553" />
           </div>
         </div>
       </div>

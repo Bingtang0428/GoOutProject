@@ -5,6 +5,7 @@
 import { computed } from 'vue'
 import { useContentStore } from '@/stores/content'
 import { todayISO, fmtDay, relKey, fmtRange } from '@/utils/date'
+import { legMinutes, isDrivePlan } from '@/utils/transport'
 import BaseModal from '@/components/ui/BaseModal.vue'
 
 const props = defineProps({
@@ -96,7 +97,8 @@ const issues = computed(() => {
       push('amber', 'fa-map', `${fmtDay(d.date)} 还没有安排地点`)
     }
   }
-  // 7) 相邻地点时间偏紧/倒挂 + 单日车程过长
+  // 7) 相邻地点时间偏紧/倒挂 + 单日在途过长(按出行方式措辞与阈值)
+  const drivePlan = isDrivePlan(props.plan)
   for (const d of sorted) {
     const dests = (d.destinations || []).filter((x) => !x.stay_role || x.stay_role === 'end')
     for (let i = 1; i < dests.length; i++) {
@@ -104,14 +106,21 @@ const issues = computed(() => {
       const cur = dests[i]
       const pt = toMin(prev.time)
       const ct = toMin(cur.time)
-      const dm = Number(cur.drive_min) || 0
+      const dm = Number(legMinutes(cur)) || 0
       if (pt != null && ct != null && dm > 0 && pt + dm > ct) {
         push('amber', 'fa-clock', `${fmtDay(d.date, false)}:「${prev.place}」到「${cur.place}」需约 ${dm} 分钟,但日程只留了 ${ct - pt} 分钟,时间偏紧`)
       }
     }
-    const totalDrive = (d.destinations || []).reduce((sum, x) => sum + (Number(x.drive_min) || 0), 0)
-    if (totalDrive >= 360) {
-      push('amber', 'fa-car-side', `${fmtDay(d.date, false)} 驾驶约 ${Math.round((totalDrive / 60) * 10) / 10} 小时,建议拆段或安排换手`)
+    const totalTravel = (d.destinations || []).reduce((sum, x) => sum + (Number(legMinutes(x)) || 0), 0)
+    const limit = drivePlan ? 360 : 600 // 自驾 6h 换手;公共交通 10h 久坐/久站提醒
+    if (totalTravel >= limit) {
+      push(
+        'amber',
+        drivePlan ? 'fa-car-side' : 'fa-clock',
+        drivePlan
+          ? `${fmtDay(d.date, false)} 驾驶约 ${Math.round((totalTravel / 60) * 10) / 10} 小时,建议拆段或安排换手`
+          : `${fmtDay(d.date, false)} 在途约 ${Math.round((totalTravel / 60) * 10) / 10} 小时,注意留出用餐与休息时间`
+      )
     }
   }
   // 8) 未开始空行程提示

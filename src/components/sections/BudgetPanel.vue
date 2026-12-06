@@ -8,6 +8,7 @@ import { useContentStore } from '@/stores/content'
 import { usePlansStore } from '@/stores/plans'
 import { money } from '@/utils/money'
 import { fmtDay } from '@/utils/date'
+import { isDrivePlan } from '@/utils/transport'
 import { toast } from '@/composables/toast'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import InfoHint from '@/components/ui/InfoHint.vue'
@@ -49,14 +50,46 @@ function onSubBudgetChange(key, e) {
   plansStore.updatePlan(props.plan.id, { sub_budgets: next })
 }
 
-const CATS = [
-  { key: 'stay', label: '住宿', color: '#B75973', weight: 0.35 },
-  { key: 'food', label: '餐饮', color: '#F2A48E', weight: 0.2 },
-  { key: 'fuel', label: '加油', color: '#C3A0EA', weight: 0.12 },
-  { key: 'ticket', label: '门票', color: '#F2C464', weight: 0.15 },
-  { key: 'toll', label: '过路', color: '#7FC8A9', weight: 0.06 },
-  { key: 'other', label: '其他', color: '#9BB0C9', weight: 0.12 }
-]
+/**
+ * 分类与参考权重:按出行方式切换。
+ * 自驾:加油/过路/租车 占比大;非自驾(公交/徒步/跟团):把预算让给交通票务与市内交通。
+ * 权重合计为 1,「按比例分配」用它生成分类预算。
+ */
+const CATS = computed(() => {
+  const drive = isDrivePlan(props.plan)
+  if (drive) {
+    return [
+      { key: 'stay', label: '住宿', color: '#B75973', weight: 0.32 },
+      { key: 'food', label: '餐饮', color: '#F2A48E', weight: 0.2 },
+      { key: 'fuel', label: '加油', color: '#C3A0EA', weight: 0.14 },
+      { key: 'ticket', label: '门票', color: '#F2C464', weight: 0.12 },
+      { key: 'toll', label: '过路', color: '#7FC8A9', weight: 0.07 },
+      { key: 'car', label: '租车', color: '#9B6BD9', weight: 0.05 },
+      { key: 'other', label: '其他', color: '#9BB0C9', weight: 0.1 }
+    ]
+  }
+  return [
+    { key: 'stay', label: '住宿', color: '#B75973', weight: 0.35 },
+    { key: 'food', label: '餐饮', color: '#F2A48E', weight: 0.22 },
+    { key: 'ticket', label: '交通·门票', color: '#F2C464', weight: 0.22 },
+    { key: 'taxi', label: '市内交通', color: '#C3A0EA', weight: 0.1 },
+    { key: 'souvenir', label: '购物', color: '#7FC8A9', weight: 0.05 },
+    { key: 'other', label: '其他', color: '#9BB0C9', weight: 0.06 }
+  ]
+})
+
+/** 分类兜底文案(用于展示「不在当前方式清单里但已有数据」的旧分类) */
+const CAT_LABELS = {
+  stay: '住宿',
+  food: '餐饮',
+  fuel: '加油',
+  ticket: '门票',
+  toll: '过路',
+  car: '租车',
+  taxi: '市内交通',
+  souvenir: '购物',
+  other: '其他'
+}
 
 /** 分类的规划预算与已花(全部展示,便于规划阶段先分配) */
 const byCat = computed(() => {
@@ -64,7 +97,21 @@ const byCat = computed(() => {
   for (const b of bills.value) {
     map.set(b.category, (map.get(b.category) || 0) + Number(b.amount || 0))
   }
-  return CATS.map((c) => ({ ...c, amount: map.get(c.key) || 0, sub: Number(subBudgets.value[c.key]) || 0 }))
+  const list = CATS.value.map((c) => ({
+    ...c,
+    amount: map.get(c.key) || 0,
+    sub: Number(subBudgets.value[c.key]) || 0
+  }))
+  // 切换出行方式后,旧分类仍有数据 → 补一行,避免金额「消失」
+  for (const key of Object.keys(CAT_LABELS)) {
+    if (list.some((c) => c.key === key)) continue
+    const amount = map.get(key) || 0
+    const sub = Number(subBudgets.value[key]) || 0
+    if (amount > 0 || sub > 0) {
+      list.push({ key, label: CAT_LABELS[key], color: '#9BB0C9', weight: 0, amount, sub })
+    }
+  }
+  return list
 })
 const anyCatData = computed(() => byCat.value.some((c) => c.amount > 0 || c.sub > 0))
 
@@ -72,12 +119,12 @@ const anyCatData = computed(() => byCat.value.some((c) => c.amount > 0 || c.sub 
 function autoAllocate() {
   if (!isOwner.value || totalBudget.value <= 0) return
   const next = {}
-  for (const c of CATS) next[c.key] = Math.round((totalBudget.value * c.weight) / 10) * 10
+  for (const c of CATS.value) next[c.key] = Math.round((totalBudget.value * c.weight) / 10) * 10
   plansStore.updatePlan(props.plan.id, { sub_budgets: next })
-  toast('已按参考比例生成分类预算')
+  toast(isDrivePlan(props.plan) ? '已按自驾参考比例生成分类预算' : '已按公共交通参考比例生成分类预算')
 }
 
-/** 按当前行程数据粗略估算分类预算 */
+/** 按当前行程数据粗略估算分类预算(按出行方式区分成本结构) */
 function estimateFromTrip() {
   if (!isOwner.value) return
   const days = content.rowsOf(props.plan.id, 'days')
@@ -92,20 +139,32 @@ function estimateFromTrip() {
   if (!km) for (const dr of drive) for (const lg of dr.legs || []) km += Number(lg.km) || 0
   let tolls = 0
   for (const dr of drive) for (const lg of dr.legs || []) tolls += Number(lg.tolls) || 0
+  // 已录的票务金额(交通规划每段的票价 + 路线每段的票价)
+  let tickets = 0
+  for (const dr of drive) for (const lg of dr.legs || []) tickets += Number(lg.price) || 0
+  for (const d of days) for (const x of d.destinations || []) tickets += Number(x.price) || 0
   const count = Math.max(1, props.plan.members?.length || 1)
+  const drivePlan = isDrivePlan(props.plan)
   const next = {
     stay: Math.round((avgHotel * nights) / 10) * 10,
     food: 100 * days.length * count,
-    fuel: Math.round(((km / 100) * 8 * 8) / 10) * 10,
-    ticket: 80 * days.length * count,
-    toll: Math.round(tolls),
-    other: 0
+    // 非自驾:交通票务用「已录票价」兜底,没有数据时按每天 120/人 粗估
+    ticket: drivePlan
+      ? 80 * days.length * count
+      : Math.max(Math.round(tickets), 120 * days.length * count)
   }
-  const base = next.stay + next.food + next.fuel + next.ticket + next.toll
+  if (drivePlan) {
+    next.fuel = Math.round(((km / 100) * 8 * 8) / 10) * 10
+    next.toll = Math.round(tolls)
+  } else {
+    next.taxi = 40 * days.length * count // 市内公交/打车
+  }
+  let base = 0
+  for (const v of Object.values(next)) base += Number(v) || 0
   next.other = Math.round((base * 0.1) / 10) * 10
   for (const k of Object.keys(next)) if (!next[k]) delete next[k]
   if (!Object.keys(next).length) {
-    toast('数据不足,先添加地点/食宿/里程后再试', 'info')
+    toast('数据不足,先添加地点/食宿后再试', 'info')
     return
   }
   plansStore.updatePlan(props.plan.id, { sub_budgets: next })
@@ -227,7 +286,7 @@ function onBudgetChange(e) {
             size="sm"
             variant="ghost"
             icon="fa-calculator"
-            title="按当前行程(住宿晚数/里程/过路)粗略估算分类预算"
+            title="按当前行程(住宿晚数/票务/里程)粗略估算分类预算"
             @click="estimateFromTrip"
           >按行程估算</BaseButton>
         </div>

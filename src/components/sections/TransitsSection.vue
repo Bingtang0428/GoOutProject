@@ -11,6 +11,8 @@ import { usePresenceStore } from '@/stores/presence'
 import { fmtDay } from '@/utils/date'
 import { memberOf } from '@/utils/misc'
 import { isDrivePlan } from '@/utils/transport'
+import { planScope } from '@/utils/region'
+import { navUrl } from '@/api/geocode'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseTag from '@/components/ui/BaseTag.vue'
@@ -24,6 +26,7 @@ const props = defineProps({
   canEdit: { type: Boolean, default: true }
 })
 const store = useContentStore()
+const scope = computed(() => planScope(props.plan))
 const presence = usePresenceStore()
 
 const transits = computed(() =>
@@ -340,9 +343,9 @@ const DIR_META = {
               </span>
               <div class="min-w-0 flex-1">
                 <p class="text-[13px] leading-snug text-ink">
-                  <span class="font-semibold">{{ leg.from_city || '?' }}</span>
+                  <a v-if="leg.from_city" :href="navUrl(leg.from_city, null, scope)" target="_blank" rel="noopener" class="font-semibold hover:text-primary hover:underline" title="在地图查看该城市">{{ leg.from_city }}</a><span v-else class="font-semibold">?</span>
                   <i class="fa-solid fa-arrow-right mx-1 text-[10px] text-primary/60" aria-hidden="true"></i>
-                  <span class="font-semibold">{{ leg.to_city || leg.person?.name }}</span>
+                  <a v-if="leg.to_city" :href="navUrl(leg.to_city, null, scope)" target="_blank" rel="noopener" class="font-semibold hover:text-primary hover:underline" title="在地图查看该城市">{{ leg.to_city }}</a><span v-else class="font-semibold">{{ leg.person?.name }}</span>
                   <span class="muted ml-1">{{ leg.ref_no || '' }}</span>
                 </p>
                 <p class="text-[11.5px] text-muted">
@@ -374,9 +377,9 @@ const DIR_META = {
               </span>
               <div class="min-w-0 flex-1">
                 <p class="text-[13px] leading-snug text-ink">
-                  <span class="font-semibold">{{ leg.from_city || '?' }}</span>
+                  <a v-if="leg.from_city" :href="navUrl(leg.from_city, null, scope)" target="_blank" rel="noopener" class="font-semibold hover:text-primary hover:underline" title="在地图查看该城市">{{ leg.from_city }}</a><span v-else class="font-semibold">?</span>
                   <i class="fa-solid fa-arrow-right mx-1 text-[10px] text-amber" aria-hidden="true"></i>
-                  <span class="font-semibold">{{ leg.to_city || leg.person?.name }}</span>
+                  <a v-if="leg.to_city" :href="navUrl(leg.to_city, null, scope)" target="_blank" rel="noopener" class="font-semibold hover:text-primary hover:underline" title="在地图查看该城市">{{ leg.to_city }}</a><span v-else class="font-semibold">{{ leg.person?.name }}</span>
                   <span class="muted ml-1">{{ leg.ref_no || '' }}</span>
                 </p>
                 <p class="text-[11.5px] text-muted">
